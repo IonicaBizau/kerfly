@@ -9,6 +9,7 @@ pub enum Tool {
     BedMap,
     Material,
     Align,
+    Machine,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -27,6 +28,8 @@ pub struct Photo {
 
 pub struct Tests {
     pub tool: Option<Tool>,
+    pub check: check::Check,
+    machine: Machine,
     pub pass: usize,
     method: Method,
     focus: FocusTest,
@@ -53,6 +56,8 @@ impl Tests {
         let align = AlignTest::new(m);
         Tests {
             tool: None,
+            check: Default::default(),
+            machine: m.clone(),
             pass: 0,
             method: Method::Steps,
             focus: FocusTest { step: 1.0, count: 7, mark },
@@ -87,12 +92,16 @@ impl Tests {
             Some(Tool::BedMap) => "Focus map",
             Some(Tool::Material) => "Material test",
             Some(Tool::Align) => "Alignment test",
+            Some(Tool::Machine) => "Machine check",
             None => "Test",
         }
     }
 
     /// Machine details changed: regenerate the defaults that depend on them.
     fn reseed(&mut self, m: &Machine) {
+        if self.machine != *m {
+            self.machine = m.clone();
+        }
         let key = (m.bed_w, m.bed_h, m.watts);
         if self.seeded != Some(key) {
             self.seeded = Some(key);
@@ -116,6 +125,7 @@ impl Tests {
             Tool::BedMap => format!("{:?}{}", self.map, self.pass),
             Tool::Material => format!("{:?}", self.mat),
             Tool::Align => format!("{:?}", self.align),
+            Tool::Machine => format!("{:?}", self.check.open),
         } + &format!("{m:?}");
         if self.cache.as_ref().is_none_or(|c| c.0 != key) {
             let j = match tool {
@@ -126,6 +136,7 @@ impl Tests {
                 Tool::BedMap => self.map.pass(self.pass.min(self.map.heights.len() - 1), m),
                 Tool::Material => self.mat.job(m),
                 Tool::Align => self.align.job(m),
+                Tool::Machine => self.check.job(m)?,
             };
             self.cache = Some((key, Arc::new(j)));
         }
@@ -149,6 +160,7 @@ impl Tests {
                 (c.x, c.y)
             }
             Some(Tool::Align) => (AlignTest::N as f64 * 6.0, self.align.speeds.len() as f64 * 11.0 + 5.0),
+            Some(Tool::Machine) => self.check.extent(&self.machine),
             _ => (0.0, 0.0),
         }
     }
@@ -191,6 +203,7 @@ impl App {
         let Some(tool) = self.tests.tool else {
             title(ui, "What would you like to check?");
             for (t, name, about) in [
+                (Tool::Machine, "Check the machine", "Try out every function: switches, directions, pause and stop, dot, air, power and size."),
                 (Tool::Focus, "Find the focus", "Get the sharpest, strongest beam. Do this first, and whenever the material thickness changes."),
                 (Tool::BedMap, "Check the whole bed", "Burn small marks everywhere and see on a map where the laser is out of focus, and why."),
                 (Tool::Material, "Material test", "Burn a grid of speeds and powers, click the best square, done."),
@@ -199,6 +212,9 @@ impl App {
                 card(ui, |ui| {
                     if ui.add(Btn { icon: None, text: name, tip: "", size: vec2(284.0, 36.0), fill: Some(ACCENT), on: false, stacked: false }).clicked() {
                         self.tests.open(t);
+                        if t == Tool::Machine && self.tests.check.open.is_none() && self.tests.check.results.is_empty() {
+                            self.tests.check.open = Some(check::Item::Connection);
+                        }
                         self.fit_view();
                     }
                     small(ui, about);
@@ -219,6 +235,7 @@ impl App {
             Tool::BedMap => self.map_side(ui),
             Tool::Material => self.material_side(ui),
             Tool::Align => self.align_side(ui),
+            Tool::Machine => self.check_side(ui),
         }
     }
 
@@ -664,6 +681,12 @@ impl App {
                     pt.rect_stroke(map.rect_of(&BBox::new(at, at + p(w, h))), 4.0, Stroke::new(1.0, Color32::from_gray(170)), StrokeKind::Outside);
                 }
                 self.move_pattern(click);
+            }
+            Some(Tool::Machine) => {
+                if let Some((j, d)) = &current {
+                    draw_job(&map, &pt, j, *d, ink);
+                    self.move_pattern(click);
+                }
             }
             Some(Tool::BedMap) => {
                 self.draw_heat(&map, &pt);

@@ -19,6 +19,7 @@ impl App {
         if !self.selection.is_empty() {
             self.selection_card(ui);
         }
+        self.pieces_card(ui);
         self.material_card(ui);
         let used: Vec<usize> = {
             let mut v: Vec<usize> = (0..self.project.steps.len())
@@ -60,9 +61,12 @@ impl App {
         card(ui, |ui| {
             let sel = self.selection.clone();
             let one = (sel.len() == 1).then(|| sel[0]);
-            let heading = match one.and_then(|id| self.project.get(id)) {
-                Some(o) => o.name.clone(),
-                None => format!("{} objects", sel.len()),
+            let groups: std::collections::HashSet<u64> = self.project.objects.iter().filter(|o| sel.contains(&o.id)).map(|o| o.group).collect();
+            let heading = match self.project.objects.iter().find(|o| sel.contains(&o.id)) {
+                Some(o) if one.is_some() => o.name.clone(),
+                Some(o) if groups.len() == 1 && o.group != 0 => o.name.split(" (").next().unwrap_or("Piece").to_string(),
+                _ if groups.len() > 1 && !groups.contains(&0) => format!("{} pieces", groups.len()),
+                _ => format!("{} objects", sel.len()),
             };
             ui.horizontal(|ui| {
                 ui.add(egui::Label::new(RichText::new(heading).strong().size(15.5)).truncate());
@@ -78,19 +82,26 @@ impl App {
                 .map(|o| (o.id, o.name.clone(), self.project.step(o.step).map_or(OpKind::Engrave, |s| s.kind)))
                 .collect();
             let mixed = kinds.windows(2).any(|w| w[0].2 != w[1].2);
-            if mixed && kinds.len() <= 12 {
-                // One line per object, so an imported drawing can be checked and corrected at a glance.
-                for (id, n, kind) in kinds {
-                    let pic = self.project.get(id).is_some_and(|o| o.is_picture());
+            // One line per kind of thing, so an imported drawing can be checked and corrected at a glance.
+            let mut rows: Vec<(String, OpKind, Vec<u64>)> = vec![];
+            for (id, n, k) in &kinds {
+                let n = pieces::role(n);
+                match rows.iter_mut().find(|r| r.0 == n && r.1 == *k) {
+                    Some(r) => r.2.push(*id),
+                    None => rows.push((n.to_string(), *k, vec![*id])),
+                }
+            }
+            if mixed && rows.len() <= 12 {
+                for (n, kind, ids) in rows {
+                    let pic = ids.iter().filter_map(|id| self.project.get(*id)).any(|o| o.is_picture());
                     let mut k = kind;
                     ui.horizontal(|ui| {
-                        let short = n.rsplit_once(" (").map_or(n.as_str(), |q| q.1.trim_end_matches(')'));
                         let w = ui.available_width() - 130.0;
                         ui.allocate_ui_with_layout(vec2(w, 26.0), Layout::left_to_right(Align::Center), |ui| {
                             ui.set_min_width(w);
-                            ui.add(egui::Label::new(short).truncate()).on_hover_text(&n);
+                            ui.add(egui::Label::new(&n).truncate()).on_hover_text(&n);
                         });
-                        let c = ComboBox::from_id_salt(("kind", id)).selected_text(k.label()).width(112.0).show_ui(ui, |ui| {
+                        let c = ComboBox::from_id_salt(("kind", ids[0])).selected_text(k.label()).width(112.0).show_ui(ui, |ui| {
                             let all: &[OpKind] = if pic { &[OpKind::Photo, OpKind::Engrave] } else { &[OpKind::Engrave, OpKind::Score, OpKind::Cut] };
                             for q in all {
                                 ui.selectable_value(&mut k, *q, q.label()).on_hover_text(q.hint());
@@ -100,7 +111,7 @@ impl App {
                     });
                     if k != kind {
                         let step = self.project.step_for(k);
-                        self.project.get_mut(id).into_iter().for_each(|o| o.step = step);
+                        self.project.objects.iter_mut().filter(|o| ids.contains(&o.id)).for_each(|o| o.step = step);
                     }
                 }
             } else {
@@ -119,6 +130,13 @@ impl App {
                 small(ui, k.map_or("These objects burn in different ways", |k| k.hint()));
             }
 
+            if self.has_pieces() {
+                let tip = "Takes the drawing apart, so each piece can be moved on the bed together with its holes and engraving";
+                if ui.add(Btn { fill: None, tip, ..big_btn(Icon::Split, "Rearrange pieces", ACCENT).size(ui.available_width(), 36.0) }).clicked() {
+                    self.split_pieces();
+                    return;
+                }
+            }
             let b = self.selection_box();
             if !b.is_empty() {
                 let (mut w, mut h, mut x, mut y) = (b.w(), b.h(), b.min.x, b.min.y);
@@ -190,7 +208,10 @@ impl App {
                     }
                 });
             });
-            if let Some(id) = one {
+            // A piece with a single text on it can be reworded without looking for the text first.
+            let mut texts = self.project.objects.iter().filter(|o| sel.contains(&o.id) && matches!(o.shape, Shape::Text(..))).map(|o| o.id);
+            let text = texts.next().filter(|_| texts.next().is_none());
+            if let Some(id) = text.or(one) {
                 self.text_controls(ui, id);
                 self.picture_controls(ui, id);
             }
@@ -206,7 +227,9 @@ impl App {
         }
         for r in 0..rows {
             for c in (0..cols).filter(|c| (r, *c) != (0, 0)) {
+                let mut groups = HashMap::new();
                 for mut o in src.iter().cloned() {
+                    self.new_group(&mut o, &mut groups);
                     o.xf = o.xf.then(Affine::translate((b.w() + gap) * c as f64, (b.h() + gap) * r as f64));
                     let id = self.project.add(o);
                     self.selection.push(id);
@@ -233,27 +256,37 @@ impl App {
         self.project.objects.retain(|q| q.id != id);
         self.selection.clear();
         for (i, q) in parts.into_iter().enumerate() {
-            let n = self.project.add(Object::new(format!("{} {}", o.name, i + 1), o.step, o.xf, Shape::Vector(Arc::new(q))));
+            let q = Object::new(format!("{} {}", o.name, i + 1), o.step, o.xf, Shape::Vector(Arc::new(q)));
+            let n = self.project.add(Object { group: if self.kind_of(&o).is_raster() { o.group } else { 0 }, sheet: o.sheet, ..q });
             self.selection.push(n);
         }
     }
 
-    fn join_selected(&mut self) {
-        let v = self.selected();
-        let Some(first) = v.first() else { return };
-        let subs = v
-            .iter()
-            .filter_map(|o| o.shape.subs().map(|s| (s, o.xf)))
-            .flat_map(|(s, t)| {
-                s.iter().map(move |q| {
+    /// One object for each kind of work: joining must not turn engraving into cuts.
+    pub fn join_selected(&mut self) {
+        let all: Vec<Object> = self.selected().into_iter().filter(|o| !o.is_picture()).collect();
+        let mut steps: Vec<u32> = all.iter().map(|o| o.step).collect();
+        steps.sort();
+        steps.dedup();
+        let group = all.first().map_or(0, |o| o.group);
+        let group = if all.iter().all(|o| o.group == group) { group } else { 0 };
+        self.project.objects.retain(|o| !all.iter().any(|q| q.id == o.id));
+        self.selection.clear();
+        for step in steps {
+            let v: Vec<&Object> = all.iter().filter(|o| o.step == step).collect();
+            let mut o = v[0].clone();
+            if v.len() > 1 {
+                let mut subs = vec![];
+                for (s, t) in v.iter().filter_map(|o| o.shape.subs().map(|s| (s, o.xf))) {
                     let tr = |l: &[Path]| l.iter().map(|q| q.transformed(&t)).collect::<Vec<_>>();
-                    Sub { paths: tr(&q.paths), ink: q.ink.as_deref().map(tr), ..q.clone() }
-                })
-            })
-            .collect();
-        let o = Object::new(first.name.clone(), first.step, Affine::IDENTITY, Shape::Vector(Arc::new(subs)));
-        self.delete_selected();
-        self.selection = vec![self.project.add(o)];
+                    subs.extend(s.iter().map(|q| Sub { paths: tr(&q.paths), ink: q.ink.as_deref().map(tr), ..q.clone() }));
+                }
+                o = Object { sheet: o.sheet, ..Object::new(o.name.clone(), step, Affine::IDENTITY, Shape::Vector(Arc::new(subs))) };
+            }
+            o.group = group;
+            let id = self.project.add(o);
+            self.selection.push(id);
+        }
     }
 
     fn text_controls(&mut self, ui: &mut Ui, id: u64) {
@@ -278,8 +311,14 @@ impl App {
         if s != *spec {
             let subs = Arc::new(import::text(&s));
             if let Some(o) = self.project.get_mut(id) {
+                let was = o.bbox();
                 o.shape = Shape::Text(s, subs);
                 o.refresh();
+                // On a piece the text stays centred.
+                if o.group != 0 && !o.local_box().is_empty() && was.w() > 0.0 {
+                    let d = was.center() - o.bbox().center();
+                    o.xf = o.xf.then(Affine::translate(d.x, 0.0));
+                }
             }
         }
     }
@@ -512,7 +551,17 @@ impl App {
         if state == State::Alarm {
             let a = self.laser.view().alarm.unwrap_or(0);
             note(ui, BAD, crate::grbl::alarm_text(a));
-            self.unlock_buttons(ui);
+        }
+        self.wake_buttons(ui);
+        // Somewhere in the middle of the bed is always inside the machine, unless its zero point is wrong.
+        let m = &self.settings.machine;
+        let bed = BBox::new(p(1.0, 1.0), p(m.bed_w - 1.0, m.bed_h - 1.0));
+        let fix = self.zero_fix(&self.laser.view(), bed);
+        if let Some(g) = fix {
+            note(ui, WARN, "The laser's zero point is not at the corner of the bed, probably set by another program.");
+            if ui.button("Put zero back at the bed corner (recommended)").clicked() {
+                self.laser.send(Cmd::Line(g));
+            }
         }
         let free = matches!(state, State::Idle | State::Jog) && !self.laser.view().busy();
         card(ui, |ui| {
@@ -587,8 +636,7 @@ impl App {
                 }
                 let tip = "Use this when your laser has no end switches: push the head to the front left corner first";
                 if ui.button("The head is at the front left corner now").on_hover_text(tip).clicked() {
-                    let q = self.settings.machine.to_machine(p(0.0, 0.0));
-                    self.laser.send(Cmd::Line(format!("G10L20P1X{:.3}Y{:.3}", q.x, q.y)));
+                    self.set_zero_here();
                 }
             });
         });

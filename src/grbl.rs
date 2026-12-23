@@ -119,12 +119,16 @@ pub struct Shared {
     pub braking: bool,
     /// The controller may no longer know where the head really is.
     pub unsure: bool,
+    /// Like `unsure`, but it lasts until the laser is homed or its zero point is set again.
+    pub lost: bool,
     /// Homed since connecting.
     pub homed: bool,
     /// Moves the controller plans ahead.
     pub planner: usize,
     /// Speed and power overrides in percent; 0 while unknown.
     pub over: [u16; 2],
+    /// Switches that are pressed right now, as GRBL letters: X, Y, Z, P(robe), D(oor), H(old), R(eset), S(tart).
+    pub pins: String,
     pub log: VecDeque<String>,
     /// Friendly messages for the user, drained by the UI.
     pub notices: VecDeque<String>,
@@ -294,6 +298,12 @@ struct Link {
     statuses: u64,
     /// Reports in a row saying "nothing to do" while replies are still missing.
     stuck: u32,
+    /// A reset was asked for, so the greeting that follows is no surprise.
+    resetting: bool,
+    /// The board greeted us when the connection was opened: it has just started.
+    booted: bool,
+    /// Moving by hand: until this many reports have come in, or longer, anything but another such move is refused.
+    jog_until: Option<u64>,
     /// Set by the reader when a running job must end.
     abort: Option<String>,
 }
@@ -303,6 +313,21 @@ struct Worker {
     shared: Arc<Mutex<Shared>>,
     repaint: Box<dyn Fn() + Send>,
     link: Option<Link>,
+}
+
+impl Link {
+    fn jogging(&self) -> bool {
+        self.jog_until.is_some() || self.flight.iter().any(|f| f.2.starts_with("$J"))
+    }
+    /// Switch the dot off. During a move by hand the laser would refuse that, so the move ends first.
+    fn dark(&mut self) {
+        self.pointer_since = None;
+        self.manual.retain(|m| !m.starts_with("$J"));
+        if self.jogging() {
+            let _ = self.port.write_all(&[0x85]);
+        }
+        self.manual.push_back("M5S0".into());
+    }
 }
 
 impl Worker {
@@ -368,6 +393,11 @@ impl Worker {
                     self.link = Some(l);
                     {
                         let mut s = lock(&self.shared);
+                        // A board that has just started takes the place where the head is for its old zero.
+                        let moved = s.mpos.iter().any(|v| v.abs() > 0.5);
+                        s.unsure |= s.progress.as_ref().is_some_and(|q| q.phase != Phase::Done);
+                        s.lost |= s.unsure || (moved && self.link.as_ref().is_some_and(|l| l.booted));
+                        s.pins.clear();
                         s.settings.clear();
                         s.alarm = None;
                         s.pointer = false;
@@ -405,6 +435,9 @@ impl Worker {
             welcomed: false,
             statuses: 0,
             stuck: 0,
+            resetting: false,
+            booted: false,
+            jog_until: None,
             abort: None,
         };
         let mut buf = [0u8; 256];
@@ -430,6 +463,7 @@ impl Worker {
                     }
                 }
                 l.last_heard = Instant::now();
+                l.booted = low.contains("grbl");
                 return Ok(l);
             }
             if asked.elapsed() > Duration::from_millis(700) {
@@ -459,6 +493,7 @@ impl Worker {
         }
         let mut s = lock(&self.shared);
         s.unsure |= s.busy();
+        s.lost |= s.busy();
         s.state = State::Unknown;
         s.pointer = false;
         fail(&mut s, why);
@@ -497,18 +532,21 @@ impl Worker {
             }
             Cmd::Unlock => l.manual.push_back("$X".into()),
             Cmd::Pointer(v) => {
-                l.pointer_since = v.map(|_| Instant::now());
                 match v {
                     // G1 is needed: in laser mode GRBL keeps the beam off while the last motion was G0.
-                    Some(s) => l.manual.push_back(format!("G1F1000M3S{s:.1}")),
-                    None => l.manual.push_back("M5S0".into()),
+                    Some(s) => {
+                        l.pointer_since = Some(Instant::now());
+                        l.manual.push_back(format!("G1F1000M3S{s:.1}"));
+                        lock(&self.shared).pointer = true;
+                    }
+                    // It counts as off once the laser has confirmed that.
+                    None => l.dark(),
                 }
-                lock(&self.shared).pointer = v.is_some();
             }
             Cmd::Stop => self.halt(),
-            Cmd::Pause => self.real_time(b"!"),
             Cmd::Resume => self.real_time(b"~"),
-            Cmd::Connect(..) | Cmd::Start(_) | Cmd::Adjust(_) => {}
+            // A pause that comes just after the end would only lock the laser.
+            Cmd::Connect(..) | Cmd::Start(_) | Cmd::Adjust(_) | Cmd::Pause => {}
         }
     }
 
@@ -544,6 +582,8 @@ impl Worker {
         }
         self.real_time(&[RESET]);
         let Some(l) = &mut self.link else { return };
+        l.resetting = true;
+        l.jog_until = None;
         l.flight.clear();
         l.manual.clear();
         l.welcomed = false;
@@ -561,8 +601,17 @@ impl Worker {
         }
     }
 
+    /// A job that lowered the head was cut short: bring it back up, or the next one would start too low.
+    fn lift(&mut self, st: &Start, z: f64) {
+        let known = !lock(&self.shared).unsure;
+        if let (Some(l), true) = (&mut self.link, known && st.job.events.iter().any(|e| matches!(e.1, crate::job::Event::Z(_)))) {
+            l.manual.push_back(format!("G21G90G0Z{z:.3}"));
+        }
+    }
+
     fn run_job(&mut self, st: Start) {
         let total = st.job.moves.len();
+        let z = st.z0.unwrap_or_else(|| lock(&self.shared).z());
         if self.link.is_none() || total == 0 {
             return;
         }
@@ -603,6 +652,7 @@ impl Worker {
                     Ok(Cmd::Stop) => {
                         self.phase(Phase::Stopping);
                         self.halt();
+                        self.lift(&st, z);
                         self.end(Phase::Stopped);
                         return;
                     }
@@ -644,6 +694,7 @@ impl Worker {
             let Some(l) = &mut self.link else { return };
             if let Some(why) = l.abort.take() {
                 self.halt();
+                self.lift(&st, z);
                 let mut s = lock(&self.shared);
                 fail(&mut s, &why);
                 drop(s);
@@ -726,10 +777,8 @@ impl Worker {
             }
         }
         if l.pointer_since.is_some_and(|t| t.elapsed() > POINTER_LIMIT) {
-            l.pointer_since = None;
-            l.manual.push_back("M5S0".into());
+            l.dark();
             let mut s = lock(&self.shared);
-            s.pointer = false;
             s.notices.push_back("The pointer was switched off automatically.".into());
         }
         if source.is_none() && l.stuck >= 8 {
@@ -741,7 +790,7 @@ impl Worker {
         let mut wait = l.flight.back().is_some_and(|f| solo(&f.2));
         let mut used: usize = l.flight.iter().map(|q| q.0).sum();
         while let Some(m) = l.manual.front() {
-            if wait || (solo(m) && !l.flight.is_empty()) || (used + m.len() + 1 > l.room && used > 0) {
+            if (l.jogging() && !m.starts_with("$J")) || wait || (solo(m) && !l.flight.is_empty()) || (used + m.len() + 1 > l.room && used > 0) {
                 break;
             }
             let m = l.manual.pop_front().unwrap();
@@ -750,10 +799,11 @@ impl Worker {
             batch.extend_from_slice(m.as_bytes());
             batch.push(b'\n');
             wait = solo(&m);
+            l.homing |= m == "$H";
             l.flight.push_back((m.len() + 1, usize::MAX, m));
         }
         if let Some((feed, back)) = source {
-            while l.manual.is_empty() && l.abort.is_none() && !wait {
+            while l.manual.is_empty() && l.abort.is_none() && !wait && !l.jogging() {
                 let Some((g, i)) = feed() else { break };
                 if g.starts_with(';') {
                     continue;
@@ -804,6 +854,19 @@ fn handle_line(l: &mut Link, s: &mut Shared, line: &str, in_job: bool) {
                 l.homing = false;
                 s.homed = true;
                 s.unsure = false;
+                s.lost = false;
+                // The position we know is from before; the next report brings the new one.
+                s.state = State::Home;
+            }
+            if text.starts_with("G10L20") {
+                s.lost = false;
+            }
+            if text.starts_with("M5") {
+                s.pointer = false;
+            }
+            if text.starts_with("$J") {
+                // The next report may have been on its way already.
+                l.jog_until = Some(l.statuses + 2);
             }
             if text == "$X" || text == "$H" {
                 s.alarm = None;
@@ -838,13 +901,19 @@ fn handle_line(l: &mut Link, s: &mut Shared, line: &str, in_job: bool) {
         // Hitting a switch, stopping dead or failing to home all lose steps. A soft limit (2) does not.
         if matches!(n, 1 | 3 | 6..=9) {
             s.unsure = true;
+            s.lost = true;
             s.homed = false;
         }
+        s.pointer = false;
+        l.jog_until = None;
         l.homing = false;
         l.flight.clear();
         l.manual.clear();
         if in_job {
             l.abort = Some(alarm_text(n).into());
+        } else if matches!(n, 1 | 2) {
+            // Now the laser waits for a reset and answers nothing else. It stays locked afterwards.
+            l.resetting = l.port.write_all(&[RESET]).is_ok();
         }
     } else if line.to_lowercase().starts_with("grbl") {
         // Also appears when the board restarts by itself.
@@ -852,6 +921,14 @@ fn handle_line(l: &mut Link, s: &mut Shared, line: &str, in_job: bool) {
             s.unsure = true;
             l.abort = Some("The laser restarted in the middle of the job. Common causes: a loose or long USB cable, or a weak power supply.".into());
         }
+        if !std::mem::take(&mut l.resetting) {
+            // It restarted by itself and counts from wherever the head is now.
+            s.lost = true;
+            s.homed = false;
+            s.unsure |= s.progress.as_ref().is_some_and(|q| q.phase != Phase::Done);
+        }
+        s.pointer = false;
+        l.jog_until = None;
         l.welcomed = true;
         l.flight.clear();
         s.version = line.to_string();
@@ -885,6 +962,9 @@ fn parse_status(l: &mut Link, s: &mut Shared, line: &str) {
         "Door" => State::Door,
         _ => State::Other,
     };
+    if l.jog_until.is_some_and(|n| l.statuses >= n) && !matches!(s.state, State::Jog | State::Hold) {
+        l.jog_until = None;
+    }
     let resting = matches!(s.state, State::Idle | State::Alarm) && !l.homing;
     l.stuck = if resting && !l.flight.is_empty() { l.stuck + 1 } else { 0 };
     if s.state == State::Alarm && l.flight.is_empty() && s.alarm.is_none() {
@@ -898,11 +978,13 @@ fn parse_status(l: &mut Link, s: &mut Shared, line: &str) {
         (n.len() >= 2).then(|| [n[0], n[1], n.get(2).copied().unwrap_or(0.0)])
     };
     let mut wpos = None;
+    s.pins.clear(); // only mentioned while something is pressed
     for q in f {
         let Some((k, v)) = q.split_once(':') else { continue };
         match k {
             "MPos" => s.mpos = vec3(v).unwrap_or(s.mpos),
             "WPos" => wpos = vec3(v),
+            "Pn" => s.pins = v.chars().filter(|c| c.is_ascii_uppercase()).collect(),
             "Ov" => {
                 let n: Vec<u16> = v.split(',').map_while(|q| q.parse().ok()).collect();
                 if let [feed, _, power] = n[..] {
@@ -1026,6 +1108,18 @@ mod tests {
     #[test]
     fn a_lost_reply_at_the_end_does_not_hang_the_job() {
         assert_eq!(burn_with_lost_ok(1), Phase::Done);
+    }
+
+    #[test]
+    fn pressed_switches_are_shown_only_while_pressed() {
+        let (_tx, rx) = channel();
+        let mut w = Worker { rx, shared: Default::default(), repaint: Box::new(|| {}), link: None };
+        let mut l = w.handshake(Box::new(crate::sim::SimPort::new(100.0))).unwrap_or_else(|e| panic!("{e}"));
+        let mut s = lock(&w.shared).clone();
+        parse_status(&mut l, &mut s, "<Idle|MPos:0.000,0.000,0.000|FS:0,0|Pn:XD>");
+        assert_eq!(s.pins, "XD");
+        parse_status(&mut l, &mut s, "<Idle|MPos:0.000,0.000,0.000|FS:0,0>");
+        assert_eq!(s.pins, "");
     }
 
     #[test]

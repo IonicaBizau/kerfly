@@ -161,3 +161,22 @@ fn continuing_finds_the_right_depth_again() {
     assert!(g.iter().any(|l| l == "S0G0Z4"), "{g:?}");
     assert_eq!(g.iter().filter(|l| l.contains("G91")).count(), 2);
 }
+
+#[test]
+fn kerf_sees_holes_in_other_objects_and_keeps_shared_edges() {
+    let mut q = Project::default();
+    q.steps[3].kerf = 0.2;
+    let mut add = |v: Vec<Path>| {
+        let subs = v.into_iter().map(|q| Sub { paths: vec![q], even_odd: true, ..Default::default() }).collect();
+        q.add(Object::new("x", 4, Affine::IDENTITY, Shape::Vector(std::sync::Arc::new(subs))));
+    };
+    add(vec![Path::rect(10., 10., 40., 40.)]);
+    add(vec![Path::rect(20., 20., 10., 10.)]); // a hole drawn by itself
+    add(vec![Path::rect(100., 10., 20., 20.), Path::rect(120., 10., 20., 20.)]); // side by side
+    let j = cam::build(&q, &Machine::default(), true, &std::sync::atomic::AtomicBool::new(false)).ok().unwrap();
+    let cut: Vec<(P, P)> = j.moves.windows(2).filter(|w| w[1].power() > 0.0).map(|w| (w[0].p(), w[1].p())).collect();
+    let upright = |x: f64, y: f64| cut.iter().any(|(a, b)| (a.x - x).abs() < 0.01 && (b.x - x).abs() < 0.01 && a.y.min(b.y) < y && a.y.max(b.y) > y);
+    assert!(upright(9.9, 25.0) && upright(50.1, 25.0), "the part grows");
+    assert!(upright(20.1, 25.0) && upright(29.9, 25.0), "the hole shrinks");
+    assert!(upright(120.1, 20.0) || upright(119.9, 20.0), "neighbours are cut apart");
+}

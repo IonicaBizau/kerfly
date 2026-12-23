@@ -27,6 +27,9 @@ pub struct Settings {
     pub recent: Vec<PathBuf>,
     pub last_port: Option<String>,
     pub zoom: f32,
+    /// Size of the material that pieces are arranged on. Off: the whole bed.
+    pub sheet_on: bool,
+    pub sheet: (f64, f64),
 }
 
 impl Default for Settings {
@@ -42,6 +45,8 @@ impl Default for Settings {
             recent: vec![],
             last_port: None,
             zoom: 1.0,
+            sheet_on: false,
+            sheet: (300.0, 200.0),
         }
     }
 }
@@ -70,6 +75,8 @@ impl Settings {
             Ok(mut s) => {
                 s.machine.sanitize();
                 s.memory.iter_mut().flat_map(|q| &mut q.steps).for_each(Step::sanitize);
+                let side = |v: f64| if v.is_finite() { v.clamp(10.0, 5000.0) } else { 300.0 };
+                s.sheet = (side(s.sheet.0), side(s.sheet.1));
                 s.zoom = if s.zoom.is_finite() { s.zoom.clamp(0.6, 2.0) } else { 1.0 };
                 s
             }

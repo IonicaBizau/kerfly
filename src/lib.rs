@@ -1,3 +1,4 @@
+pub mod arrange;
 pub mod cam;
 pub mod doc;
 pub mod geom;
@@ -10,6 +11,7 @@ pub mod raster;
 pub mod settings;
 pub mod sim;
 pub mod startup;
+pub mod templates;
 pub mod tools;
 pub mod ui;
 pub mod worker;

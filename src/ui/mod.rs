@@ -1,5 +1,8 @@
 //! The application window.
 pub mod canvas;
+pub mod check;
+pub mod gallery;
+mod pieces;
 mod side;
 pub mod theme;
 pub mod tests_tab;
@@ -47,11 +50,15 @@ pub enum Dialog {
     CloseWhileBurning,
     Recover,
     SavePreset(String),
+    /// Ready-made designs.
+    Designs,
 }
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum After {
     New,
+    /// A new project with the design chosen in the gallery.
+    Design,
     Open,
     Load(PathBuf),
     Quit,
@@ -132,6 +139,12 @@ pub struct App {
     last_edit: Instant,
     /// Columns, rows and gap for "copies in a grid".
     pub grid: (u32, u32, f64),
+    /// Engraving can be moved without its piece.
+    pub loose_engraving: bool,
+    pub piece_gap: f64,
+    pub turn_pieces: bool,
+    /// Do pieces overlap? Worked out when asked, forgotten when the design changes.
+    overlap: std::cell::Cell<Option<bool>>,
     /// Which corner of the job sits under the laser head, 0..=2 each way.
     anchor: (u8, u8),
     pub tests: tests_tab::Tests,
@@ -140,6 +153,7 @@ pub struct App {
     quitting: bool,
     themed: Option<(bool, f32)>,
     clipboard: Vec<Object>,
+    pub gallery: gallery::Gallery,
 }
 
 impl App {
@@ -206,12 +220,17 @@ impl App {
             watts,
             last_edit: Instant::now(),
             grid: (2, 1, 2.0),
+            loose_engraving: false,
+            piece_gap: 2.0,
+            turn_pieces: false,
+            overlap: Default::default(),
             anchor: (0, 0),
             burn: Burn::Design,
             crashes: vec![],
             quitting: false,
             themed: None,
             clipboard: vec![],
+            gallery: Default::default(),
         }
     }
 
@@ -252,6 +271,7 @@ impl App {
         match Project::load(path) {
             Ok(q) => {
                 self.replace(q);
+                self.tidy_sheets();
                 forget_recovery();
                 self.file = Some(path.into());
                 self.settings.remember(path);
@@ -278,8 +298,11 @@ impl App {
         }
         let c = at.unwrap_or(p(m.bed_w / 2.0, m.bed_h / 2.0));
         self.selection.clear();
+        let (sheet, mut groups) = (self.sheets().0, HashMap::new());
         for (kind, mut o) in got.objects {
             o.step = self.project.step_for(kind);
+            o.sheet = sheet;
+            self.new_group(&mut o, &mut groups);
             o.xf = o.xf.then(Affine::scale(k, k)).then(Affine::translate(c.x - b.center().x * k, c.y - b.center().y * k));
             let id = self.project.add(o);
             self.selection.push(id);
@@ -314,7 +337,18 @@ impl App {
         let path = match (&self.file, ask) {
             (Some(f), false) => f.clone(),
             _ => match rfd::FileDialog::new().add_filter("Kerfly project", &["kerfly"]).set_file_name("My project.kerfly").save_file() {
-                Some(f) => f.with_extension("kerfly"),
+                Some(f) if f.extension().is_some_and(|e| e.eq_ignore_ascii_case("kerfly")) => f,
+                Some(f) => {
+                    // Some systems leave the ending out. Then nobody has asked yet whether to replace a file.
+                    let mut name = f.into_os_string();
+                    name.push(".kerfly");
+                    let f = PathBuf::from(name);
+                    if f.exists() {
+                        self.toast(WARN, "There already is a project with this name. Choose another one.");
+                        return false;
+                    }
+                    f
+                }
                 None => return false,
             },
         };
@@ -345,6 +379,12 @@ impl App {
             After::New => {
                 self.replace(Project { steps: self.project.steps.clone(), material: self.project.material.clone(), ..Default::default() });
                 forget_recovery();
+            }
+            After::Design => {
+                self.after(After::New, ctx);
+                self.use_design(true);
+                // Closing an untouched design does not need a question.
+                self.clean = self.project.clone();
             }
             After::Open => self.ask_open(ctx, true),
             After::Load(f) => self.load_project(&f),
@@ -406,6 +446,7 @@ impl App {
     }
 
     fn center_new(&self, o: &mut Object) {
+        o.sheet = self.sheets().0;
         let c = o.bbox().center();
         let m = &self.settings.machine;
         // Step aside when something already sits in the middle.
@@ -418,9 +459,22 @@ impl App {
         self.project.objects.retain(|o| !s.contains(&o.id));
     }
 
+    /// A copied piece is a piece of its own.
+    fn new_group(&mut self, o: &mut Object, seen: &mut HashMap<u64, u64>) {
+        if o.group != 0 {
+            o.group = *seen.entry(o.group).or_insert_with(|| {
+                self.project.next_id += 1;
+                self.project.next_id - 1
+            });
+        }
+    }
+
     fn insert_copies(&mut self, src: Vec<Object>, d: P) {
         self.selection.clear();
+        let (sheet, mut groups) = (self.sheets().0, HashMap::new());
         for mut o in src {
+            self.new_group(&mut o, &mut groups);
+            (o.sheet, o.visible) = (sheet, true);
             o.xf = o.xf.then(Affine::translate(d.x, d.y));
             let id = self.project.add(o);
             self.selection.push(id);
@@ -446,12 +500,19 @@ impl App {
         }
     }
 
+    /// What is gone or on another sheet must not be moved or deleted unseen.
+    fn unselect_hidden(&mut self) {
+        let live: std::collections::HashSet<u64> = self.project.objects.iter().filter(|o| o.visible).map(|o| o.id).collect();
+        self.selection.retain(|id| live.contains(id));
+    }
+
     pub fn undo(&mut self) {
         if let Some(q) = self.undo.pop() {
             self.redo.push(std::mem::replace(&mut self.project, q));
             self.learn();
             self.committed = self.project.clone();
             self.planned_for = None; // or Start would burn the design from before
+            self.unselect_hidden();
         }
     }
     pub fn redo(&mut self) {
@@ -460,6 +521,7 @@ impl App {
             self.learn();
             self.committed = self.project.clone();
             self.planned_for = None; // or Start would burn the design from before
+            self.unselect_hidden();
         }
     }
 
@@ -503,7 +565,7 @@ impl App {
             return;
         }
         if hit(cmd, Key::A) {
-            self.selection = self.project.objects.iter().map(|o| o.id).collect();
+            self.selection = self.project.objects.iter().filter(|o| o.visible).map(|o| o.id).collect();
         }
         if hit(cmd, Key::D) {
             self.duplicate();
@@ -562,7 +624,12 @@ impl App {
 
     pub fn go_to(&mut self, q: P) {
         let m = &self.settings.machine;
-        let q = m.to_machine(p(q.x.clamp(0.0, m.bed_w), q.y.clamp(0.0, m.bed_h)));
+        let q = p(q.x.clamp(0.0, m.bed_w), q.y.clamp(0.0, m.bed_h));
+        if self.zero_blocks(BBox::new(q, q)) {
+            return;
+        }
+        let m = &self.settings.machine;
+        let q = m.to_machine(q);
         self.laser.send(Cmd::Goto { x: q.x, y: q.y, feed: m.max_feed[0].min(m.max_feed[1]) * 0.8 });
     }
 
@@ -622,8 +689,7 @@ impl App {
 
     /// After homing the controller knows the true position. If the work coordinates then put the job outside the
     /// machine's travel, returns the command that puts zero back on the bed corner.
-    fn zero_fix(&self, s: &crate::grbl::Shared, job: &Job) -> Option<String> {
-        let b = job.burn?;
+    fn zero_fix(&self, s: &crate::grbl::Shared, b: BBox) -> Option<String> {
         let travel = [*s.settings.get(&130)?, *s.settings.get(&131)?];
         if !s.homed || travel.iter().any(|t| *t < 10.0) {
             return None;
@@ -641,6 +707,16 @@ impl App {
         wrong.then(|| format!("G92.1\nG10L2P1X{:.3}Y{:.3}", zero[0], zero[1]))
     }
 
+    /// Is the zero point so wrong that going there would run into the frame? Says so if it is.
+    fn zero_blocks(&mut self, b: BBox) -> bool {
+        let wrong = self.zero_fix(&self.laser.view(), b).is_some();
+        if wrong {
+            self.side = SideTab::Move;
+            self.toast(WARN, "The laser's zero point is not at the corner of the bed. Correct it under Move laser first.");
+        }
+        wrong
+    }
+
     /// Problems to show before burning: (blocking, message).
     pub fn checks(&self, job: &Job, shift: P, on_bed: bool) -> Vec<(bool, String)> {
         let m = &self.settings.machine;
@@ -650,6 +726,15 @@ impl App {
             v.push((true, "The laser is not connected.".to_string()));
         } else if s.state == State::Alarm {
             v.push((true, crate::grbl::alarm_text(s.alarm.unwrap_or(0)).into()));
+        } else if matches!(s.state, State::Hold | State::Door) && !s.busy() {
+            v.push((true, "The laser is paused, or its lid is open.".into()));
+        } else if s.state == State::Jog {
+            v.push((true, "The head is still moving.".into()));
+        }
+        // Test patterns have their fixed place on the bed, too.
+        let on_spot = on_bed || matches!(self.burn, Burn::Test { .. });
+        if on_spot && s.lost && s.connected() {
+            v.push((false, "The laser may have lost its position, so the job could end up in the wrong place. Home it, or put the head in the front left corner and set that as zero.".into()));
         }
         if self.planning && matches!(self.burn, Burn::Design) {
             v.push((true, "Still preparing the job…".into()));
@@ -669,7 +754,10 @@ impl App {
             let raster = job.events.iter().any(|e| matches!(&e.1, Event::Step { kind, .. } if kind.is_raster()));
             v.push((raster, "Laser mode is switched off in your laser's settings. The beam would burn dark spots.".into()));
         }
-        if on_bed && self.zero_fix(&s, job).is_some() {
+        if self.pieces_overlap() && matches!(self.burn, Burn::Design) {
+            v.push((false, "Some pieces overlap and would be cut through. Move them apart first.".into()));
+        }
+        if on_spot && job.burn.is_some_and(|b| self.zero_fix(&s, b.translated(shift)).is_some()) {
             v.push((false, "The laser's zero point is not at the corner of the bed, probably set by another program. The job would end up in the wrong place.".into()));
         }
         if crate::materials::MATERIALS.iter().any(|q| q.danger && q.name == self.project.material) {
@@ -696,8 +784,13 @@ impl App {
             self.last_phase = ph.clone();
             let label = phase.map(|q| q.1).unwrap_or_default();
             match ph {
-                Some(Phase::Done) if label != "Outline" => {
-                    self.toast(GOOD, format!("{label} is finished"));
+                Some(Phase::Done) if !passing(&label) => {
+                    let (now, count) = self.sheets();
+                    if label == "Design" && now + 1 < count {
+                        self.toast(GOOD, format!("Sheet {} of {count} is finished. Put in the next one and switch to it under Pieces.", now + 1));
+                    } else {
+                        self.toast(GOOD, format!("{label} is finished"));
+                    }
                     if let Burn::Test { pass, .. } = &self.burn {
                         self.tests.finished(*pass);
                     }
@@ -768,6 +861,7 @@ impl App {
     fn frame(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         self.watch_laser();
+        self.watch_check(&ctx);
         self.receive(&ctx);
         self.handle_close(&ctx);
         self.shortcuts(ui);
@@ -867,6 +961,7 @@ impl App {
             }
         }
         if idle && self.project != self.committed {
+            self.tidy_sheets();
             self.learn();
             // A typed word or a series of nudges is one step to undo, not twenty.
             let arrows = [Key::ArrowLeft, Key::ArrowRight, Key::ArrowUp, Key::ArrowDown];
@@ -885,6 +980,7 @@ impl App {
         let on_bed = self.settings.placement == Placement::Bed;
         let stale = self.planned_for.as_ref().is_none_or(|(m, b)| *m != self.settings.machine || *b != on_bed);
         if idle && stale {
+            self.overlap.set(None);
             self.plan_id = self.planner.plan(&self.committed, &self.settings.machine, on_bed);
             self.planned_for = Some((self.settings.machine.clone(), on_bed));
             self.planning = true;
@@ -975,6 +1071,9 @@ impl App {
         if tool(ui, Icon::Import, "Import", "Add a picture or drawing (SVG, DXF, PNG, JPG…)") {
             self.ask_open(&ctx, false);
         }
+        if tool(ui, Icon::Designs, "Designs", "Start from a ready-made design") {
+            self.open_gallery();
+        }
         if tool(ui, Icon::Text, "Text", "Add text") {
             self.add_text();
         }
@@ -993,13 +1092,13 @@ impl App {
     fn bottom_bar(&mut self, ui: &mut Ui) {
         let q = self.laser.view().progress.clone();
         match q {
-            Some(q) if q.active() || (!matches!(q.phase, Phase::Done) && self.last_burn.is_some() && q.label != "Outline") => self.progress_bar(ui, q),
+            Some(q) if q.active() || (!matches!(q.phase, Phase::Done) && self.last_burn.is_some() && !passing(&q.label)) => self.progress_bar(ui, q),
             _ => self.start_bar(ui),
         }
     }
 
     fn progress_bar(&mut self, ui: &mut Ui, q: crate::grbl::Progress) {
-        let job = if q.label == "Outline" { None } else { self.last_burn.as_ref().map(|b| b.job.clone()) };
+        let job = if passing(&q.label) { None } else { self.last_burn.as_ref().map(|b| b.job.clone()) };
         let frac = match &job {
             Some(j) if j.seconds > 0.0 => (j.time_at(q.index) / j.seconds).clamp(0.0, 1.0),
             _ => q.index as f64 / q.total.max(1) as f64,
@@ -1034,7 +1133,7 @@ impl App {
                     } else if ui.add(big_btn(Icon::Pause, "Pause", Color32::from_rgb(92, 99, 112))).clicked() {
                         self.laser.send(Cmd::Pause);
                     }
-                    if q.label != "Outline" {
+                    if !passing(&q.label) {
                         let over = self.laser.view().over;
                         ui.spacing_mut().item_spacing.x = 4.0;
                         for (i, text, reset) in [(1, "Power", 0x99u8), (0, "Speed", 0x90)] {
@@ -1103,7 +1202,7 @@ impl App {
                     }
                     None => {
                         ui.label(RichText::new("Nothing to burn yet").strong());
-                        small(ui, if self.tab == Tab::Tests { "Pick a test on the right" } else { "Import a file or add text to begin" });
+                        small(ui, if self.tab == Tab::Tests { "Follow the steps on the right" } else { "Import a file or add text to begin" });
                     }
                 }
             });
@@ -1136,7 +1235,10 @@ impl App {
                 let b = Btn { fill: None, tip: "The laser draws a box around the job with a dim dot, so you can place your material", ..big_btn(Icon::Frame, "Show outline", ACCENT).size(140.0, 40.0) };
                 if ui.add_enabled(ok, b).clicked() {
                     let exact = ui.input(|i| i.modifiers.shift);
-                    self.frame_job(&job, shift, exact);
+                    let on_spot = self.tab == Tab::Tests || self.settings.placement == Placement::Bed;
+                    if !job.burn.is_some_and(|b| on_spot && self.zero_blocks(b.translated(shift))) {
+                        self.frame_job(&job, shift, exact);
+                    }
                 }
             });
         });
@@ -1195,7 +1297,7 @@ impl App {
     }
 
     pub fn empty_state(&mut self, ui: &mut Ui, rect: egui::Rect) {
-        let r = egui::Rect::from_center_size(rect.center(), vec2(330.0, 190.0));
+        let r = egui::Rect::from_center_size(rect.center(), vec2(330.0, 232.0));
         ui.painter().rect_filled(r, 14.0, ui.visuals().window_fill);
         ui.painter().rect_stroke(r, 14.0, Stroke::new(1.0, Color32::from_gray(200)), egui::StrokeKind::Inside);
         let mut c = ui.new_child(egui::UiBuilder::new().max_rect(r.shrink(18.0)).layout(Layout::top_down(Align::Center)));
@@ -1207,6 +1309,10 @@ impl App {
             self.ask_open(&ctx, false);
         }
         c.add_space(4.0);
+        if c.add(Btn { fill: None, ..big_btn(Icon::Designs, "Ready-made designs", ACCENT).size(180.0, 38.0) }).clicked() {
+            self.open_gallery();
+        }
+        c.add_space(2.0);
         if c.button("Add some text").clicked() {
             self.add_text();
         }
@@ -1221,8 +1327,10 @@ impl App {
         }
         let frame = Frame::new().fill(ctx.global_style().visuals.window_fill).corner_radius(14).inner_margin(Margin::same(20));
         let r = Modal::new(egui::Id::unique("dialog")).frame(frame).show(ctx, |ui| {
-            ui.set_width(440.0);
+            let wide = (ctx.content_rect().width() - 80.0).clamp(560.0, 980.0);
+            ui.set_width(if d == Dialog::Designs { wide } else { 440.0 });
             match d {
+                Dialog::Designs => self.gallery_dialog(ui, ctx),
                 Dialog::Welcome => self.welcome(ui),
                 Dialog::Connect => self.connect_dialog(ui),
                 Dialog::Start => self.start_dialog(ui),
@@ -1443,10 +1551,10 @@ impl App {
         if self.laser.view().laser_mode_off() && ui.button("Switch laser mode on (recommended)").clicked() {
             self.laser.send(Cmd::Line("$32=1\n$$".into()));
         }
-        if self.laser.view().state == State::Alarm {
-            self.unlock_buttons(ui);
-        }
-        let fix = on_bed.then(|| self.zero_fix(&self.laser.view(), &job)).flatten();
+        self.wake_buttons(ui);
+        let on_spot = on_bed || matches!(self.burn, Burn::Test { .. });
+        let fix = job.burn.filter(|_| on_spot).and_then(|b| self.zero_fix(&self.laser.view(), b.translated(shift)));
+        self.locate_buttons(ui, on_spot);
         if let Some(g) = fix {
             if ui.button("Put zero back at the bed corner (recommended)").clicked() {
                 self.laser.send(Cmd::Line(g));
@@ -1474,6 +1582,43 @@ impl App {
                 self.dialog = Dialog::None;
             }
         });
+    }
+
+    /// When the position got lost: ways to find it again.
+    fn locate_buttons(&mut self, ui: &mut Ui, wanted: bool) {
+        let s = self.laser.view().clone();
+        if !wanted || !s.lost || s.state != State::Idle {
+            return;
+        }
+        ui.horizontal_wrapped(|ui| {
+            if s.settings.get(&22).is_some_and(|v| *v != 0.0) && ui.button("Home the laser").clicked() {
+                self.laser.send(Cmd::Home);
+            }
+            if ui.button("The head is at the front left corner now").clicked() {
+                self.set_zero_here();
+            }
+        });
+    }
+
+    fn set_zero_here(&mut self) {
+        let q = self.settings.machine.to_machine(p(0.0, 0.0));
+        self.laser.send(Cmd::Line(format!("G10L20P1X{:.3}Y{:.3}", q.x, q.y)));
+    }
+
+    /// Get a locked or paused laser going again.
+    fn wake_buttons(&mut self, ui: &mut Ui) {
+        let (state, busy) = {
+            let s = self.laser.view();
+            (s.state, s.busy())
+        };
+        if state == State::Alarm {
+            self.unlock_buttons(ui);
+        } else if matches!(state, State::Hold | State::Door) && !busy {
+            note(ui, WARN, "The laser is paused, or its lid is open. Close the lid, then continue.");
+            if ui.button("Continue").clicked() {
+                self.laser.send(Cmd::Resume);
+            }
+        }
     }
 
     fn unlock_buttons(&mut self, ui: &mut Ui) {
@@ -1569,6 +1714,11 @@ impl App {
             self.toasts.remove(i);
         }
     }
+}
+
+/// Movements that burn nothing and are over once they end.
+fn passing(label: &str) -> bool {
+    label == "Outline" || label == check::LABEL
 }
 
 fn forget_recovery() {

@@ -311,34 +311,53 @@ pub fn sweep(job: &mut Job, mut rows: Vec<Row>, axis: Axis, feed: f64, m: &Machi
 
 // ---------------------------------------------------------------- outlines
 
-/// Grow parts and shrink holes by half the beam width.
-fn offset_kerf(paths: Vec<Path>, kerf: f64) -> Vec<Path> {
+/// Grow parts and shrink holes by half the beam width. All outlines of a step are looked at together, because the hole
+/// of a part may well be a separate object.
+fn offset_kerf(paths: Vec<Path>, kerf: f64, cancel: &AtomicBool) -> Res<Vec<Path>> {
     use i_overlay::core::fill_rule::FillRule;
     use i_overlay::float::simplify::SimplifyShape;
     use i_overlay::mesh::float::outline::offset::OutlineOffset;
     use i_overlay::mesh::float::style::{LineJoin, OutlineStyle};
     let (closed, mut out): (Vec<Path>, Vec<Path>) = paths.into_iter().partition(|q| q.closed && q.pts.len() > 2);
-    let shape: Vec<Vec<[f64; 2]>> = closed.iter().map(|q| q.pts.iter().map(|v| [v.x, v.y]).collect()).collect();
-    let clean = shape.simplify_shape(FillRule::EvenOdd);
-    let style = OutlineStyle::new(kerf / 2.0).line_join(LineJoin::Miter(0.35));
-    for s in clean {
-        for contour in s.outline(&style).into_iter().flatten() {
-            out.push(Path::new(contour.into_iter().map(|c| p(c[0], c[1])).collect(), true));
+    let boxes: Vec<BBox> = closed.iter().map(|q| q.bbox()).collect();
+    for (i, q) in closed.iter().enumerate() {
+        if i % 64 == 0 && cancel.load(Ordering::Relaxed) {
+            return Err(Cancelled);
+        }
+        let around = match inner_point(q) {
+            Some(c) => (0..closed.len()).filter(|j| *j != i && boxes[*j] != boxes[i] && boxes[*j].contains(&boxes[i]) && closed[*j].contains(c)).count(),
+            None => 0,
+        };
+        // Inside an odd number of others: a hole.
+        let d = if around % 2 == 1 { -kerf / 2.0 } else { kerf / 2.0 };
+        let style = OutlineStyle::new(d).line_join(LineJoin::Miter(0.35));
+        let shape: Vec<[f64; 2]> = q.pts.iter().map(|v| [v.x, v.y]).collect();
+        for s in shape.simplify_shape(FillRule::NonZero) {
+            for contour in s.outline(&style).into_iter().flatten() {
+                out.push(Path::new(contour.into_iter().map(|c| p(c[0], c[1])).collect(), true));
+            }
         }
     }
-    out
+    Ok(out)
+}
+
+/// A point just inside a closed outline, beside the middle of its longest edge.
+fn inner_point(q: &Path) -> Option<P> {
+    let (a, b) = q.edges().max_by(|x, y| x.0.dist(x.1).total_cmp(&y.0.dist(y.1)))?;
+    let l = a.dist(b);
+    let n = p((a.y - b.y) / l * 1e-4, (b.x - a.x) / l * 1e-4);
+    let c = a.lerp(b, 0.5);
+    [c + n, c - n].into_iter().find(|c| q.contains(*c))
 }
 
 fn trace(job: &mut Job, objs: &[&Object], st: &Step, m: &Machine, cancel: &AtomicBool) -> Res<()> {
     let mut paths: Vec<Path> = vec![];
     for o in objs {
         let Some(subs) = o.shape.subs() else { continue };
-        let mut mine: Vec<Path> =
-            subs.iter().filter(|s| !s.erase || st.kind == OpKind::Cut).flat_map(|s| &s.paths).map(|q| q.transformed(&o.xf).simplified(0.01)).collect();
-        if st.kerf > 0.005 {
-            mine = offset_kerf(mine, st.kerf);
-        }
-        paths.extend(mine);
+        paths.extend(subs.iter().filter(|s| !s.erase || st.kind == OpKind::Cut).flat_map(|s| &s.paths).map(|q| q.transformed(&o.xf).simplified(0.01)));
+    }
+    if st.kerf > 0.005 {
+        paths = offset_kerf(join_paths(paths, 0.01), st.kerf, cancel)?;
     }
     // Shared edges between objects are cut once.
     let paths = order_paths(join_paths(paths, 0.01), job.end(), cancel)?;

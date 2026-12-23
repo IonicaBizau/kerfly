@@ -53,7 +53,7 @@ fn hash(v: impl std::hash::Hash) -> u64 {
 }
 
 /// Antialiased coverage of filled shapes in local coordinates, for display only.
-fn coverage(subs: &[Sub], b: &BBox, w: usize, h: usize) -> Vec<u8> {
+pub fn coverage(subs: &[Sub], b: &BBox, w: usize, h: usize) -> Vec<u8> {
     let t = Affine::translate(-b.min.x, -b.min.y).then(Affine::scale(w as f64 / b.w(), h as f64 / b.h()));
     const SS: usize = 3;
     let r = fill_spans(subs.iter().map(|s| (s, &t)), 1.0 / SS as f64, Axis::H);
@@ -104,7 +104,7 @@ pub fn quad(painter: &Painter, tex: TextureId, c: [Pos2; 4], tint: Color32) {
     painter.add(egui::Shape::mesh(m));
 }
 
-fn polyline(painter: &Painter, map: &Map, q: &Path, t: &Affine, stroke: Stroke) {
+pub fn polyline(painter: &Painter, map: &Map, q: &Path, t: &Affine, stroke: Stroke) {
     let mut pts: Vec<Pos2> = Vec::with_capacity(q.pts.len().min(4096));
     for v in &q.pts {
         let s = map.to(t.apply(*v));
@@ -301,9 +301,21 @@ impl App {
             }
             if let Some(subs) = o.shape.subs() {
                 let raster = st.kind.is_raster();
-                for s in subs.iter() {
-                    for q in if raster { s.fill_paths() } else { &s.paths } {
-                        polyline(pt, map, q, &o.xf, Stroke::new(if raster { 0.8 } else { 1.6 }, color));
+                for s in subs.iter().filter(|_| !raster) {
+                    for q in &s.paths {
+                        polyline(pt, map, q, &o.xf, Stroke::new(1.6, color));
+                    }
+                }
+                // Filled shapes are drawn as a picture. Only close up does that need crisp edges, and those are drawn
+                // edge by edge: joined lines grow long spikes at the sharp corners of small letters.
+                if raster && self.view.zoom > 6.0 {
+                    for q in subs.iter().flat_map(|s| s.fill_paths()) {
+                        for (a, b) in q.edges() {
+                            let (a, b) = (map.to(o.xf.apply(a)), map.to(o.xf.apply(b)));
+                            if map.rect.intersects(Rect::from_two_pos(a, b)) {
+                                pt.line_segment([a, b], Stroke::new(0.8, color));
+                            }
+                        }
                     }
                 }
             }
@@ -313,6 +325,11 @@ impl App {
 
     pub fn design_canvas(&mut self, ui: &mut Ui) {
         let (map, resp, pt) = self.bed(ui);
+        if let (Some(s), true) = (self.sheet(), self.project.objects.iter().any(|o| o.group != 0)) {
+            let (r, wood) = (map.rect_of(&s), Color32::from_rgb(196, 146, 84));
+            pt.rect(r, 0.0, wood.gamma_multiply(0.16), Stroke::new(1.2, wood), StrokeKind::Middle);
+            pt.text(r.right_top() + vec2(0.0, -4.0), Align2::RIGHT_BOTTOM, "Your material", FontId::proportional(12.0), wood);
+        }
         self.draw_objects(&map, &pt, false);
         self.ghost(&map, &pt);
         let sb = self.selection_box();
@@ -344,21 +361,23 @@ impl App {
                 });
             }
         }
-        let (shift, free) = ui.input(|i| (i.modifiers.shift, i.modifiers.command));
+        let (shift, free, alone) = ui.input(|i| (i.modifiers.shift, i.modifiers.command, i.modifiers.alt));
         let space = ui.input(|i| i.key_down(Key::Space));
         let snapshot = |s: &Self| s.project.objects.iter().filter(|o| s.selection.contains(&o.id)).map(|o| (o.id, o.xf)).collect::<Vec<_>>();
 
         if resp.clicked() && !self.click_to_move {
             if let Some(q) = resp.interact_pointer_pos() {
                 match self.pick(map.from(q), 6.0 / zoom) {
-                    Some(id) if shift => {
-                        if let Some(i) = self.selection.iter().position(|s| *s == id) {
-                            self.selection.remove(i);
+                    Some(id) => {
+                        let ids = if alone { vec![id] } else { self.mates(id) };
+                        if !shift {
+                            self.selection = ids;
+                        } else if self.selection.contains(&id) {
+                            self.selection.retain(|s| !ids.contains(s));
                         } else {
-                            self.selection.push(id);
+                            self.selection.extend(ids);
                         }
                     }
-                    Some(id) => self.selection = vec![id],
                     None => self.selection.clear(),
                 }
             }
@@ -378,15 +397,21 @@ impl App {
                     Drag::Scale { hx, hy, orig: snapshot(self), bbox: sb }
                 } else {
                     let hit = self.pick(w, 6.0 / zoom);
-                    let inside = !sb.is_empty() && sb.contains_pt(w) && hit.is_none_or(|h| self.selection.contains(&h));
+                    if !alone {
+                        self.select_whole_pieces();
+                    }
+                    let sb = self.selection_box();
+                    let inside = !alone && !sb.is_empty() && sb.contains_pt(w) && hit.is_none_or(|h| self.selection.contains(&h));
                     match hit {
                         _ if inside => Drag::Move { from: w, orig: snapshot(self), bbox: sb, moved: false },
                         Some(id) => {
-                            if !self.selection.contains(&id) {
+                            if alone {
+                                self.selection = vec![id];
+                            } else if !self.selection.contains(&id) {
                                 if !shift {
                                     self.selection.clear();
                                 }
-                                self.selection.push(id);
+                                self.selection.extend(self.mates(id));
                             }
                             Drag::Move { from: w, orig: snapshot(self), bbox: self.selection_box(), moved: false }
                         }
@@ -406,7 +431,15 @@ impl App {
                 if !shift {
                     self.selection.clear();
                 }
-                hits.into_iter().filter(|h| !self.selection.contains(h)).collect::<Vec<_>>().into_iter().for_each(|h| self.selection.push(h));
+                for h in hits.into_iter().flat_map(|h| self.mates(h)).collect::<Vec<_>>() {
+                    if !self.selection.contains(&h) {
+                        self.selection.push(h);
+                    }
+                }
+            }
+            if matches!(self.drag, Some(Drag::Move { .. })) && !self.loose_engraving {
+                let ids = self.selection.clone();
+                self.reattach(Some(&ids));
             }
             self.drag = None;
         }

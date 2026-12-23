@@ -46,6 +46,14 @@ pub struct SimPort {
     s: f64,
     on: bool,
     bed: f64,
+    settings: std::collections::BTreeMap<u32, f64>,
+    /// Where the head is after homing, in machine coordinates.
+    home: [f64; 2],
+    pins: String,
+    door: bool,
+    /// After hitting a switch or a soft limit GRBL waits for a reset and says nothing.
+    deaf: bool,
+    reports: u32,
     pub stats: Arc<Mutex<Stats>>,
 }
 
@@ -73,6 +81,12 @@ impl SimPort {
             s: 0.0,
             on: false,
             bed: BED,
+            settings: [(0, 10.0), (20, 0.0), (21, 0.0), (22, 1.0), (30, 1000.0), (31, 0.0), (32, 1.0), (100, 80.0), (101, 80.0), (110, 10000.0), (111, 10000.0), (120, 1000.0), (121, 800.0), (130, BED), (131, BED)].into(),
+            home: [0.0; 2],
+            pins: String::new(),
+            door: false,
+            deaf: false,
+            reports: 0,
             stats: Default::default(),
         };
         s.say("\r\nGrbl 1.1h ['$' for help]");
@@ -83,17 +97,59 @@ impl SimPort {
         self.tx.extend(b"\r\n");
     }
 
+    fn on_setting(&self, k: u32) -> bool {
+        self.settings.get(&k).is_some_and(|v| *v != 0.0)
+    }
+    /// Machines that home to the back right count from there into negative numbers.
+    fn range(&self, i: usize) -> (f64, f64) {
+        if self.home[i] < 0.0 { (-self.bed, 0.0) } else { (0.0, self.bed) }
+    }
+    fn hard_alarm(&mut self, n: u32) {
+        self.plan.clear();
+        self.rx.clear();
+        self.done = 0.0;
+        self.target = self.pos;
+        self.on = false;
+        self.alarm = true;
+        self.say(&format!("ALARM:{n}"));
+        self.say("[MSG:Reset to continue]");
+        self.deaf = true;
+    }
+    /// Things that happen to a machine, for tests: "$SIM=PIN X", "$SIM=PIN" (released), "$SIM=DOOR", "$SIM=HOME -1,-1"
+    fn happen(&mut self, what: &str) {
+        let (a, b) = what.split_once(' ').unwrap_or((what, ""));
+        match a {
+            "PIN" => {
+                self.pins = b.into();
+                if self.on_setting(21) && b.contains(['X', 'Y', 'Z']) {
+                    self.hard_alarm(1);
+                }
+            }
+            "DOOR" => {
+                self.door = true;
+                self.hold = true;
+            }
+            "HOME" => {
+                let v: Vec<f64> = b.split(',').filter_map(|q| q.parse().ok()).collect();
+                self.home = [v[0], v[1]];
+            }
+            _ => {}
+        }
+    }
+
     fn advance(&mut self) {
         let mut dt = self.last.elapsed().as_secs_f64() * self.k;
         self.last = Instant::now();
         loop {
             // The controller parses lines whenever the planner has room.
-            while self.plan.len() < 15 {
+            while self.plan.len() < 15 && !self.deaf {
                 let Some(i) = self.rx.iter().position(|b| *b == b'\n') else { break };
                 let l: Vec<u8> = self.rx.drain(..=i).collect();
                 let l = String::from_utf8_lossy(&l).trim().to_string();
                 let r = self.exec(&l);
-                self.say(&r);
+                if !self.deaf {
+                    self.say(&r);
+                }
             }
             if self.hold {
                 return;
@@ -124,11 +180,24 @@ impl SimPort {
             Some(b) => (b, true),
             None => (l, false),
         };
+        let jogging = self.plan.front().is_some_and(|b| b.jog);
         if !jog && l.starts_with('$') {
+            if let Some(what) = l.strip_prefix("$SIM=") {
+                self.happen(what);
+                return "ok".into();
+            }
+            let moving = !self.plan.is_empty() || self.hold;
+            if (moving && l != "$X" && l != "$$") || (l == "$$" && moving && !jogging) {
+                return "error:8".into();
+            }
+            if let Some((k, v)) = l[1..].split_once('=').and_then(|q| Some((q.0.parse().ok()?, q.1.parse().ok()?))) {
+                self.settings.insert(k, v);
+                return "ok".into();
+            }
             match l {
                 "$$" => {
-                    for q in ["$0=10", "$22=1", "$30=1000", "$31=0", "$32=1", "$110=10000.000", "$111=10000.000", "$120=1000.000", "$121=800.000", "$130=400.000", "$131=400.000"] {
-                        self.say(q);
+                    for (k, v) in self.settings.clone() {
+                        self.say(&format!("${k}={v:.3}"));
                     }
                 }
                 "$I" => {
@@ -138,14 +207,14 @@ impl SimPort {
                 "$X" => self.alarm = false,
                 "$H" => {
                     self.alarm = false;
-                    self.pos = [0.0; 3];
-                    self.target = [0.0; 3];
+                    self.pos = [self.home[0], self.home[1], 0.0];
+                    self.target = self.pos;
                 }
                 _ => {}
             }
             return "ok".into();
         }
-        if self.alarm {
+        if self.alarm || (jogging && !jog) {
             return "error:9".into();
         }
         let (mut abs, mut feed, mut moved) = (self.abs, self.feed, false);
@@ -192,6 +261,7 @@ impl SimPort {
                     self.wco[i] = self.target[i] - v;
                 }
             }
+            self.reports = 0;
             return "ok".into();
         }
         if moved {
@@ -201,8 +271,13 @@ impl SimPort {
                 Some(v) => from[i] + v,
                 None => from[i],
             });
-            if jog && (0..2).any(|i| to[i] < -0.001 || to[i] > self.bed + 0.001) {
+            let outside = (0..2).any(|i| to[i] < self.range(i).0 - 0.001 || to[i] > self.range(i).1 + 0.001);
+            if jog && outside {
                 return "error:15".into();
+            }
+            if outside && self.on_setting(20) {
+                self.hard_alarm(2);
+                return String::new();
             }
             let rapid = self.motion == 0 && !jog;
             if !rapid && feed <= 0.0 {
@@ -223,7 +298,12 @@ impl SimPort {
     }
 
     fn status(&mut self) {
-        let st = if self.alarm {
+        if self.deaf {
+            return;
+        }
+        let st = if self.door {
+            "Door:0"
+        } else if self.alarm {
             "Alarm"
         } else if self.brake.is_some_and(|t| t > Instant::now()) {
             "Hold:1"
@@ -237,7 +317,18 @@ impl SimPort {
             "Idle"
         };
         let (q, w) = (self.pos, self.wco);
-        self.say(&format!("<{st}|MPos:{:.3},{:.3},{:.3}|FS:0,0|WCO:{:.3},{:.3},{:.3}|Ov:{},100,{}>", q[0], q[1], q[2], w[0], w[1], w[2], self.over[0], self.over[1]));
+        let mut t = format!("<{st}|MPos:{:.3},{:.3},{:.3}|FS:0,0", q[0], q[1], q[2]);
+        if !self.pins.is_empty() {
+            t += &format!("|Pn:{}", self.pins);
+        }
+        // Like the real thing, the offset and the overrides are only mentioned now and then.
+        match self.reports % 5 {
+            0 => t += &format!("|WCO:{:.3},{:.3},{:.3}", w[0], w[1], w[2]),
+            1 => t += &format!("|Ov:{},100,{}", self.over[0], self.over[1]),
+            _ => {}
+        }
+        self.reports += 1;
+        self.say(&(t + ">"));
     }
 }
 
@@ -259,13 +350,13 @@ impl Port for SimPort {
         for &b in data {
             match b {
                 b'?' => self.status(),
-                b'!' => {
+                b'!' if !self.alarm => {
                     if !self.hold && !self.plan.is_empty() {
-                        self.hold = true;
                         self.brake = Some(Instant::now() + Duration::from_millis(250));
                     }
+                    self.hold = true;
                 }
-                b'~' => self.hold = false,
+                b'~' => (self.hold, self.door) = (false, false),
                 0x90 => self.over[0] = 100,
                 0x91 => self.over[0] = (self.over[0] + 10).min(200),
                 0x92 => self.over[0] = (self.over[0] - 10).max(10),
@@ -273,8 +364,11 @@ impl Port for SimPort {
                 0x9A => self.over[1] = (self.over[1] + 10).min(200),
                 0x9B => self.over[1] = (self.over[1] - 10).max(10),
                 0x18 => {
-                    let moving = !self.plan.is_empty() && (!self.hold || self.brake.is_some_and(|t| t > Instant::now()));
+                    let moving = !self.deaf && !self.plan.is_empty() && (!self.hold || self.brake.is_some_and(|t| t > Instant::now()));
                     self.brake = None;
+                    self.deaf = false;
+                    self.door = false;
+                    self.reports = 0;
                     self.rx.clear();
                     self.plan.clear();
                     self.done = 0.0;

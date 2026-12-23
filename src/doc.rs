@@ -271,6 +271,12 @@ pub struct Object {
     pub xf: Affine,
     pub shape: Shape,
     pub visible: bool,
+    /// Objects with the same number form one piece and move together. 0: on its own.
+    #[serde(default)]
+    pub group: u64,
+    /// Which sheet of material this piece is cut from, counted from 0.
+    #[serde(default)]
+    pub sheet: u32,
     #[serde(skip, default = "empty_box")]
     pub local: LocalBox,
 }
@@ -283,7 +289,7 @@ fn empty_box() -> LocalBox {
 
 impl Object {
     pub fn new(name: impl Into<String>, step: u32, xf: Affine, shape: Shape) -> Self {
-        let mut o = Object { id: 0, name: name.into(), step, xf, shape, visible: true, local: empty_box() };
+        let mut o = Object { id: 0, name: name.into(), step, xf, shape, visible: true, group: 0, sheet: 0, local: empty_box() };
         o.refresh();
         o
     }
@@ -387,7 +393,7 @@ impl Project {
         for s in &mut q.steps {
             s.sanitize();
         }
-        q.next_id = q.objects.len() as u64 + 1;
+        q.next_id = q.objects.iter().map(|o| o.group).fold(q.objects.len() as u64, u64::max) + 1;
         Ok(q)
     }
 }

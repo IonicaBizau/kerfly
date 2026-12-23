@@ -41,6 +41,24 @@ Try it with [the piggy bank](piggy-bank-sheet-1-of-1-laser.svg) for 3 mm plywood
 
 ![Piggy bank sheet](docs/piggy-bank.png)
 
+### Ready-made designs
+
+Press **Designs** to start from one of 19 samples: keyrings, signs, coasters, gift tags, ornaments, a jigsaw puzzle, a box
+with finger joints, a mandala and more. Names, sizes and the thickness of your material can be changed first.
+
+![Ready-made designs](docs/designs.png)
+
+### Rearrange the pieces
+
+Press **Rearrange pieces** after importing, then drag each piece where you want it. Its holes and engraving come along,
+unless you choose *Move engraving separately* (or hold Alt while dragging). **Arrange to save material** packs all pieces
+closely together, and Kerfly warns you when two of them overlap.
+
+Tick **Sheet size** and enter the size of your material to arrange the pieces on it. If they do not fit on one sheet,
+Kerfly spreads them over several, and you burn one sheet at a time.
+
+![Pieces packed closely](docs/pieces.png)
+
 ### Settings are remembered
 
 Your last cut and engrave settings are kept for each material and laser strength, and are back the next time you start
@@ -50,10 +68,13 @@ Kerfly. *Back to suggested values* undoes your changes.
 
 | Tool | What it does |
 | --- | --- |
+| Check the machine | Goes through ten functions with you: connection, switches, homing, directions, pause and stop, fast moves, dot, air, power and exact size. Says what helps when something is wrong, and gives you a report to copy. |
 | Find the focus | Burns a line at several heights, or one line along a tilted board. Pick the thinnest spot, get the exact height. Fully automatic with a motorised Z axis. |
 | Check the whole bed | Burns small marks across the area (3×3 to 9×9), then shows a heat map of blurry spots. Judge by eye, or load a phone photo and let Kerfly measure it. With three heights it reports how many mm each spot is off, and which side to lower or shim. |
 | Material test | A grid of speeds and powers. Click the best square to use or save it. |
 | Sharpen engravings | Measures and corrects the offset between left and right sweeps. |
+
+![Machine check](docs/machine-check.png)
 
 Where is the bed out of focus? The map shows it (sample data):
 

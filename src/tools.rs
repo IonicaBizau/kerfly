@@ -143,6 +143,55 @@ impl FocusTest {
     }
 }
 
+/// Five bars from weak to full power, to see whether the laser obeys.
+pub struct PowerTest {
+    pub mark: Mark,
+}
+
+impl PowerTest {
+    pub const SIZE: (f64, f64) = (50.0, 20.0);
+    pub fn job(&self, m: &Machine) -> Job {
+        let mut j = Job::default();
+        begin(&mut j, "Laser power", OpKind::Score, false);
+        // At full power about twice the energy of a normal mark: dark, but not through.
+        let feed = (m.watts * 500.0).clamp(400.0, m.max_feed[0].min(m.max_feed[1]).max(400.0));
+        for i in 0..5 {
+            let (x, pct) = (i as f64 * 10.0, (i + 1) as f64 * 20.0);
+            for k in 0..12 {
+                let y = 5.0 + k as f64 * 0.15;
+                let (a, b) = if k % 2 == 0 { (x, x + 8.0) } else { (x + 8.0, x) };
+                seg(&mut j, p(a, y), p(b, y), feed, power(pct));
+            }
+            write(&mut j, &format!("{pct:.0}"), p(x, 0.0), 2.5, self.mark.speed, power(self.mark.power));
+        }
+        j.finish(m);
+        j
+    }
+}
+
+/// Two lines of a known length with end marks, to compare with a ruler.
+pub struct SizeTest {
+    pub size: f64,
+    mark: Mark,
+}
+
+impl SizeTest {
+    pub fn new(m: &Machine) -> SizeTest {
+        let room = m.bed_w.min(m.bed_h) - 12.0;
+        SizeTest { size: ((room / 10.0).floor() * 10.0).clamp(10.0, 100.0), mark: Mark::for_machine(m) }
+    }
+    pub fn job(&self, m: &Machine) -> Job {
+        let mut j = Job::default();
+        begin(&mut j, "Exact size", OpKind::Score, false);
+        let (l, s, f) = (self.size, power(self.mark.power), self.mark.speed);
+        for (a, b) in [((3.0, 0.0), (3.0, 6.0)), ((3.0, 3.0), (3.0 + l, 3.0)), ((3.0 + l, 0.0), (3.0 + l, 6.0)), ((0.0, 3.0 + l), (6.0, 3.0 + l)), ((3.0, 3.0 + l), (3.0, 3.0)), ((0.0, 3.0), (3.0, 3.0))] {
+            seg(&mut j, p(a.0, a.1), p(b.0, b.1), f, s);
+        }
+        j.finish(m);
+        j
+    }
+}
+
 /// A long line across a tilted board: the thinnest spot is where the focus is right.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RampTest {
