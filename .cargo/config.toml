@@ -1,0 +1,3 @@
+# Link the C runtime into the program: no "VCRUNTIME140.dll is missing" on a fresh Windows 10.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

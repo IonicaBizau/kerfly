@@ -1,0 +1,844 @@
+//! Talking to the laser. One worker thread owns the connection, so nothing the UI does can interrupt a burn.
+use crate::doc::Machine;
+use crate::geom::*;
+use crate::job::Job;
+use std::collections::{BTreeMap, VecDeque};
+use std::io::{self, Read, Write};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Target {
+    /// Try every USB serial port until a laser answers.
+    Auto,
+    Serial(String),
+    /// host or host:port (FluidNC / ESP32 boards on Wi-Fi)
+    Network(String),
+    /// Built-in practice machine; the number is a speed-up factor.
+    Practice(f64),
+}
+
+pub enum Cmd {
+    Connect(Target, u32),
+    Disconnect,
+    Line(String),
+    Jog { d: [f64; 3], feed: f64 },
+    /// Move to a work position without burning.
+    Goto { x: f64, y: f64, feed: f64 },
+    CancelJog,
+    Home,
+    Unlock,
+    /// Dim visible dot, switched off automatically after a while.
+    Pointer(Option<f64>),
+    Start(Box<Start>),
+    Pause,
+    Resume,
+    Stop,
+}
+
+pub struct Start {
+    pub job: Arc<Job>,
+    pub machine: Machine,
+    pub shift: P,
+    pub from: usize,
+    pub label: String,
+    /// Position (machine work coordinates) to return to afterwards.
+    pub park: Option<P>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum State {
+    #[default]
+    Unknown,
+    Idle,
+    Run,
+    Hold,
+    Jog,
+    Alarm,
+    Home,
+    Door,
+    Other,
+}
+
+#[derive(Clone, Debug, PartialEq, Default)]
+pub enum Conn {
+    #[default]
+    Off,
+    Connecting(String),
+    On(String),
+    Lost(String),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Phase {
+    Running,
+    Paused,
+    Stopping,
+    Done,
+    Stopped,
+    Failed(String),
+}
+
+#[derive(Clone, Debug)]
+pub struct Progress {
+    pub label: String,
+    pub phase: Phase,
+    /// Next move that has not been accepted by the machine yet.
+    pub index: usize,
+    pub total: usize,
+    pub started: Instant,
+    pub finished: Option<Instant>,
+    pub shift: P,
+}
+
+impl Progress {
+    pub fn active(&self) -> bool {
+        matches!(self.phase, Phase::Running | Phase::Paused | Phase::Stopping)
+    }
+}
+
+#[derive(Default, Clone)]
+pub struct Shared {
+    pub conn: Conn,
+    pub state: State,
+    pub mpos: [f64; 3],
+    pub wco: [f64; 3],
+    pub alarm: Option<u32>,
+    pub settings: BTreeMap<u32, f64>,
+    /// Grows each time a full settings report arrives.
+    pub settings_rev: u32,
+    pub version: String,
+    pub progress: Option<Progress>,
+    pub pointer: bool,
+    pub log: VecDeque<String>,
+    /// Friendly messages for the user, drained by the UI.
+    pub notices: VecDeque<String>,
+}
+
+impl Shared {
+    pub fn wpos(&self) -> P {
+        p(self.mpos[0] - self.wco[0], self.mpos[1] - self.wco[1])
+    }
+    pub fn z(&self) -> f64 {
+        self.mpos[2] - self.wco[2]
+    }
+    pub fn connected(&self) -> bool {
+        matches!(self.conn, Conn::On(_))
+    }
+    pub fn busy(&self) -> bool {
+        self.progress.as_ref().is_some_and(|q| q.active())
+    }
+    pub fn laser_mode_off(&self) -> bool {
+        self.settings.get(&32).is_some_and(|v| *v == 0.0)
+    }
+}
+
+pub struct Laser {
+    tx: Sender<Cmd>,
+    shared: Arc<Mutex<Shared>>,
+}
+
+fn lock(m: &Mutex<Shared>) -> MutexGuard<'_, Shared> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl Laser {
+    pub fn new(repaint: impl Fn() + Send + 'static) -> Laser {
+        let (tx, rx) = channel();
+        let shared = Arc::new(Mutex::new(Shared::default()));
+        let s2 = shared.clone();
+        std::thread::Builder::new()
+            .name("laser".into())
+            .spawn(move || {
+                let mut w = Worker { rx, shared: s2, repaint: Box::new(repaint), link: None };
+                // A bug in here must not leave the app without a working connection thread.
+                while std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| w.run())).is_err() {
+                    if let Some(l) = &mut w.link {
+                        let _ = l.port.write_all(&[RESET]);
+                    }
+                    w.link = None;
+                    let mut s = lock(&w.shared);
+                    s.conn = Conn::Lost("Something went wrong inside Kerfly; the laser was switched off.".into());
+                    fail(&mut s, "Internal error");
+                }
+            })
+            .expect("can start a thread");
+        Laser { tx, shared }
+    }
+    pub fn send(&self, c: Cmd) {
+        let _ = self.tx.send(c);
+    }
+    pub fn view(&self) -> MutexGuard<'_, Shared> {
+        lock(&self.shared)
+    }
+}
+
+fn fail(s: &mut Shared, why: &str) {
+    if let Some(q) = s.progress.as_mut().filter(|q| q.active()) {
+        q.phase = Phase::Failed(why.into());
+        q.finished = Some(Instant::now());
+    }
+}
+
+pub trait Port: Send {
+    /// Bytes available now, or 0 after a short wait.
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize>;
+    fn write_all(&mut self, data: &[u8]) -> io::Result<()>;
+}
+
+struct SerialLink(Box<dyn serialport::SerialPort>);
+struct NetLink(std::net::TcpStream);
+
+fn quiet(r: io::Result<usize>) -> io::Result<usize> {
+    match r {
+        Err(e) if matches!(e.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => Ok(0),
+        r => r,
+    }
+}
+
+impl Port for SerialLink {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        quiet(self.0.read(buf))
+    }
+    fn write_all(&mut self, data: &[u8]) -> io::Result<()> {
+        self.0.write_all(data)
+    }
+}
+impl Port for NetLink {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self.0.read(buf) {
+            Ok(0) => Err(io::ErrorKind::ConnectionAborted.into()),
+            r => quiet(r),
+        }
+    }
+    fn write_all(&mut self, data: &[u8]) -> io::Result<()> {
+        self.0.write_all(data)
+    }
+}
+
+/// USB serial ports, most likely lasers first.
+pub fn ports() -> Vec<(String, String)> {
+    let mut v: Vec<(u8, String, String)> = serialport::available_ports()
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|q| {
+            let low = q.port_name.to_lowercase();
+            // macOS lists each device twice; the "tty" twin blocks when opened.
+            if low.contains("/tty.") || low.contains("bluetooth") || low.contains("debug-console") {
+                return None;
+            }
+            let (rank, desc) = match &q.port_type {
+                serialport::SerialPortType::UsbPort(u) => (0, u.product.clone().unwrap_or("USB device".into())),
+                serialport::SerialPortType::BluetoothPort => return None,
+                _ if low.contains("ttys") && cfg!(target_os = "linux") => return None,
+                _ => (1, "Serial port".into()),
+            };
+            Some((rank, q.port_name, desc))
+        })
+        .collect();
+    v.sort();
+    v.into_iter().map(|q| (q.1, q.2)).collect()
+}
+
+const RESET: u8 = 0x18;
+/// Room for bytes in the controller. 8-bit GRBL has 128; staying one short is the documented safe limit.
+const RX_ROOM: usize = 127;
+const POINTER_LIMIT: Duration = Duration::from_secs(90);
+
+struct Link {
+    port: Box<dyn Port>,
+    partial: Vec<u8>,
+    room: usize,
+    /// Commands sent but not acknowledged: (bytes, move index once accepted, text).
+    flight: VecDeque<(usize, usize, String)>,
+    manual: VecDeque<String>,
+    last_heard: Instant,
+    last_poll: Instant,
+    last_paint: Instant,
+    homing: bool,
+    pointer_since: Option<Instant>,
+    welcomed: bool,
+    statuses: u64,
+    /// Set by the reader when a running job must end.
+    abort: Option<String>,
+}
+
+struct Worker {
+    rx: Receiver<Cmd>,
+    shared: Arc<Mutex<Shared>>,
+    repaint: Box<dyn Fn() + Send>,
+    link: Option<Link>,
+}
+
+impl Worker {
+    fn run(&mut self) {
+        loop {
+            if self.link.is_none() {
+                match self.rx.recv() {
+                    Ok(Cmd::Connect(t, baud)) => self.connect(t, baud),
+                    Ok(_) => {}
+                    Err(_) => return,
+                }
+                continue;
+            }
+            loop {
+                match self.rx.try_recv() {
+                    Ok(Cmd::Start(s)) => self.run_job(*s),
+                    Ok(c) => self.command(c),
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => {
+                        self.real_time(&[RESET]);
+                        return;
+                    }
+                }
+            }
+            self.pump(None);
+        }
+    }
+
+    fn set_conn(&self, c: Conn) {
+        lock(&self.shared).conn = c;
+        (self.repaint)();
+    }
+
+    fn connect(&mut self, t: Target, baud: u32) {
+        let candidates: Vec<Target> = match t {
+            Target::Auto => ports().into_iter().map(|q| Target::Serial(q.0)).collect(),
+            t => vec![t],
+        };
+        if candidates.is_empty() {
+            return self.set_conn(Conn::Lost(
+                "No USB laser found. Check the cable and that the laser is switched on. On Windows you may also need the CH340 USB driver.".into(),
+            ));
+        }
+        let mut why = String::new();
+        for c in candidates {
+            let name = match &c {
+                Target::Serial(s) | Target::Network(s) => s.clone(),
+                _ => "Practice laser".into(),
+            };
+            self.set_conn(Conn::Connecting(name.clone()));
+            let port: Result<Box<dyn Port>, String> = match &c {
+                Target::Serial(s) => serialport::new(s.as_str(), baud)
+                    .timeout(Duration::from_millis(10))
+                    .open()
+                    .map(|q| Box::new(SerialLink(q)) as Box<dyn Port>)
+                    .map_err(|e| port_error(&e.to_string())),
+                Target::Network(s) => open_net(s),
+                Target::Practice(k) => Ok(Box::new(crate::sim::SimPort::new(*k)) as Box<dyn Port>),
+                Target::Auto => unreachable!(),
+            };
+            match port.and_then(|q| self.handshake(q)) {
+                Ok(l) => {
+                    self.link = Some(l);
+                    {
+                        let mut s = lock(&self.shared);
+                        s.settings.clear();
+                        s.alarm = None;
+                        s.pointer = false;
+                        if !s.busy() && s.progress.as_ref().is_some_and(|q| q.phase == Phase::Done) {
+                            s.progress = None;
+                        }
+                    }
+                    self.set_conn(Conn::On(name));
+                    let l = self.link.as_mut().unwrap();
+                    l.manual.extend(["$I", "$$"].map(String::from));
+                    return;
+                }
+                Err(e) => why = e,
+            }
+        }
+        self.set_conn(Conn::Lost(why));
+    }
+
+    fn handshake(&mut self, port: Box<dyn Port>) -> Result<Link, String> {
+        let now = Instant::now();
+        let mut l = Link {
+            port,
+            partial: vec![],
+            room: RX_ROOM,
+            flight: Default::default(),
+            manual: Default::default(),
+            last_heard: now,
+            last_poll: now,
+            last_paint: now,
+            homing: false,
+            pointer_since: None,
+            welcomed: false,
+            statuses: 0,
+            abort: None,
+        };
+        let mut buf = [0u8; 256];
+        let mut text = String::new();
+        let mut asked = now;
+        // Opening the port restarts many boards, which then need a second or two to boot.
+        while now.elapsed() < Duration::from_millis(4000) {
+            let n = l.port.read(&mut buf).map_err(|e| port_error(&e.to_string()))?;
+            text.push_str(&String::from_utf8_lossy(&buf[..n]));
+            let low = text.to_lowercase();
+            if low.contains("grbl") && text.ends_with('\n') || (text.contains('<') && text.contains('>') && text.contains("Pos:")) {
+                return Ok(l);
+            }
+            if asked.elapsed() > Duration::from_millis(700) {
+                asked = Instant::now();
+                l.port.write_all(b"\r\n?").map_err(|e| port_error(&e.to_string()))?;
+            }
+        }
+        Err(if text.is_empty() {
+            "The device does not answer. Is the laser switched on, and is no other laser program using it?".into()
+        } else {
+            "Something answered, but it is not a GRBL laser (or it uses a different baud rate).".into()
+        })
+    }
+
+    fn real_time(&mut self, b: &[u8]) {
+        if let Some(l) = &mut self.link {
+            if l.port.write_all(b).is_err() {
+                self.lost("The connection to the laser was lost.");
+            }
+        }
+    }
+
+    fn lost(&mut self, why: &str) {
+        self.link = None;
+        let mut s = lock(&self.shared);
+        s.state = State::Unknown;
+        s.pointer = false;
+        fail(&mut s, why);
+        drop(s);
+        self.set_conn(Conn::Lost(why.into()));
+    }
+
+    fn command(&mut self, c: Cmd) {
+        use std::fmt::Write as _;
+        let Some(l) = &mut self.link else { return };
+        match c {
+            Cmd::Disconnect => {
+                let _ = l.port.write_all(&[RESET]);
+                self.link = None;
+                let mut s = lock(&self.shared);
+                s.state = State::Unknown;
+                s.pointer = false;
+                drop(s);
+                self.set_conn(Conn::Off);
+            }
+            Cmd::Line(t) => l.manual.extend(t.lines().map(|q| q.trim().to_string()).filter(|q| !q.is_empty() && q.len() < 100)),
+            Cmd::Jog { d, feed } => {
+                let mut g = "$J=G91G21".to_string();
+                for (a, v) in ['X', 'Y', 'Z'].iter().zip(d) {
+                    if v != 0.0 {
+                        let _ = write!(g, "{a}{v:.3}");
+                    }
+                }
+                l.manual.push_back(format!("{g}F{feed:.0}"));
+            }
+            Cmd::Goto { x, y, feed } => l.manual.push_back(format!("$J=G90G21X{x:.3}Y{y:.3}F{feed:.0}")),
+            Cmd::CancelJog => self.real_time(&[0x85]),
+            Cmd::Home => {
+                l.homing = true;
+                l.manual.push_back("$H".into());
+            }
+            Cmd::Unlock => l.manual.push_back("$X".into()),
+            Cmd::Pointer(v) => {
+                l.pointer_since = v.map(|_| Instant::now());
+                match v {
+                    // G1 is needed: in laser mode GRBL keeps the beam off while the last motion was G0.
+                    Some(s) => l.manual.push_back(format!("G1F1000M3S{s:.1}")),
+                    None => l.manual.push_back("M5S0".into()),
+                }
+                lock(&self.shared).pointer = v.is_some();
+            }
+            Cmd::Stop => self.halt(),
+            Cmd::Pause => self.real_time(b"!"),
+            Cmd::Resume => self.real_time(b"~"),
+            Cmd::Connect(..) | Cmd::Start(_) => {}
+        }
+    }
+
+    /// Stop everything and leave the machine ready for the next command.
+    fn halt(&mut self) {
+        let safe_hold = lock(&self.shared).settings.get(&32) == Some(&1.0);
+        if safe_hold {
+            // Brake first, then reset: the beam goes off at once and the position stays known.
+            self.real_time(b"!");
+            let t = Instant::now();
+            while t.elapsed() < Duration::from_millis(700) && self.link.is_some() {
+                self.pump(None);
+                if matches!(lock(&self.shared).state, State::Hold | State::Idle | State::Alarm) && t.elapsed() > Duration::from_millis(120) {
+                    break;
+                }
+            }
+        }
+        self.real_time(&[RESET]);
+        let Some(l) = &mut self.link else { return };
+        l.flight.clear();
+        l.manual.clear();
+        l.welcomed = false;
+        l.abort = None;
+        l.pointer_since = None;
+        lock(&self.shared).pointer = false;
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_millis(2500) && self.link.as_ref().is_some_and(|l| !l.welcomed) {
+            self.pump(None);
+        }
+        if let Some(l) = &mut self.link {
+            l.manual.push_back("$X".into());
+        }
+    }
+
+    fn run_job(&mut self, st: Start) {
+        let total = st.job.moves.len();
+        if self.link.is_none() || total == 0 {
+            return;
+        }
+        {
+            let mut s = lock(&self.shared);
+            s.progress = Some(Progress {
+                label: st.label.clone(),
+                phase: Phase::Running,
+                index: st.from,
+                total,
+                started: Instant::now(),
+                finished: None,
+                shift: st.shift,
+            });
+            s.pointer = false;
+        }
+        let _awake = crate::power::StayAwake::new();
+        let l = self.link.as_mut().unwrap();
+        l.pointer_since = None;
+        l.abort = None;
+        let mut code = st.job.gcode(&st.machine, st.shift, st.from);
+        let mut tail: VecDeque<String> = st.park.iter().map(|q| format!("G0X{:.3}Y{:.3}", q.x, q.y)).collect();
+        let mut next: Option<(String, usize)> = None;
+        let mut settled: Option<u64> = None;
+        let mut hold_beam_off = false;
+        loop {
+            // Commands first: Stop must never wait behind the stream.
+            loop {
+                match self.rx.try_recv() {
+                    Ok(Cmd::Stop) => {
+                        self.phase(Phase::Stopping);
+                        self.halt();
+                        self.end(Phase::Stopped);
+                        return;
+                    }
+                    Ok(Cmd::Pause) => {
+                        self.real_time(b"!");
+                        self.phase(Phase::Paused);
+                        hold_beam_off = lock(&self.shared).settings.get(&32) != Some(&1.0);
+                    }
+                    Ok(Cmd::Resume) => {
+                        self.real_time(b"~");
+                        self.phase(Phase::Running);
+                    }
+                    Ok(Cmd::Disconnect) | Err(TryRecvError::Disconnected) => {
+                        self.halt();
+                        self.end(Phase::Stopped);
+                        self.command(Cmd::Disconnect);
+                        return;
+                    }
+                    Ok(_) => {} // jogging etc. is ignored while burning
+                    Err(TryRecvError::Empty) => break,
+                }
+            }
+            if hold_beam_off && lock(&self.shared).state == State::Hold {
+                self.real_time(&[0x9E]); // without laser mode the beam would stay on during a pause
+                hold_beam_off = false;
+            }
+            let mut feed = || {
+                if next.is_none() {
+                    next = code.next().or_else(|| tail.pop_front()).map(|g| (g, code.i));
+                }
+                next.take()
+            };
+            let mut back = None;
+            self.pump(Some((&mut feed, &mut back)));
+            if back.is_some() {
+                next = back;
+            }
+            let Some(l) = &mut self.link else { return };
+            if let Some(why) = l.abort.take() {
+                self.halt();
+                let mut s = lock(&self.shared);
+                fail(&mut s, &why);
+                drop(s);
+                (self.repaint)();
+                return;
+            }
+            let l = self.link.as_mut().unwrap();
+            if next.is_none() && l.flight.is_empty() && l.manual.is_empty() {
+                // Everything is accepted; wait for fresh reports saying the head has really stopped.
+                let since = *settled.get_or_insert(l.statuses);
+                if l.statuses >= since + 2 && lock(&self.shared).state == State::Idle {
+                    self.end(Phase::Done);
+                    return;
+                }
+            } else {
+                settled = None;
+            }
+        }
+    }
+
+    fn phase(&self, ph: Phase) {
+        if let Some(q) = &mut lock(&self.shared).progress {
+            q.phase = ph;
+        }
+        (self.repaint)();
+    }
+    fn end(&self, ph: Phase) {
+        if let Some(q) = &mut lock(&self.shared).progress {
+            if ph == Phase::Done {
+                q.index = q.total;
+            }
+            q.phase = ph;
+            q.finished = Some(Instant::now());
+        }
+        (self.repaint)();
+    }
+
+    /// One round: read replies, poll status, top up the controller's buffer.
+    #[allow(clippy::type_complexity)]
+    fn pump(&mut self, source: Option<(&mut dyn FnMut() -> Option<(String, usize)>, &mut Option<(String, usize)>)>) {
+        let Some(l) = &mut self.link else { return };
+        let mut buf = [0u8; 1024];
+        match l.port.read(&mut buf) {
+            Ok(n) => {
+                if n > 0 {
+                    l.last_heard = Instant::now();
+                    l.partial.extend_from_slice(&buf[..n]);
+                }
+            }
+            Err(_) => return self.lost("The connection to the laser was lost. Check the USB cable."),
+        }
+        while let Some(i) = l.partial.iter().position(|b| *b == b'\n') {
+            let line: Vec<u8> = l.partial.drain(..=i).collect();
+            let line = String::from_utf8_lossy(&line).trim().to_string();
+            if !line.is_empty() {
+                handle_line(l, &mut lock(&self.shared), &line, source.is_some());
+            }
+        }
+        if l.partial.len() > 4096 {
+            l.partial.clear(); // line noise
+        }
+        // Homing keeps the controller silent for as long as it takes.
+        let patience = if l.homing { 120 } else { 6 };
+        if l.last_heard.elapsed() > Duration::from_secs(patience) {
+            return self.lost("The laser stopped answering. Check its power and the USB cable.");
+        }
+        if l.last_poll.elapsed() > Duration::from_millis(if source.is_some() { 200 } else { 120 }) {
+            l.last_poll = Instant::now();
+            if l.port.write_all(b"?").is_err() {
+                return self.lost("The connection to the laser was lost. Check the USB cable.");
+            }
+        }
+        if l.pointer_since.is_some_and(|t| t.elapsed() > POINTER_LIMIT) {
+            l.pointer_since = None;
+            l.manual.push_back("M5S0".into());
+            let mut s = lock(&self.shared);
+            s.pointer = false;
+            s.notices.push_back("The pointer was switched off automatically.".into());
+        }
+        let mut batch: Vec<u8> = vec![];
+        let mut used: usize = l.flight.iter().map(|q| q.0).sum();
+        while let Some(m) = l.manual.front() {
+            if used + m.len() + 1 > l.room && used > 0 {
+                break;
+            }
+            let m = l.manual.pop_front().unwrap();
+            log(&mut lock(&self.shared), format!("> {m}"));
+            used += m.len() + 1;
+            batch.extend_from_slice(m.as_bytes());
+            batch.push(b'\n');
+            l.flight.push_back((m.len() + 1, usize::MAX, m));
+        }
+        if let Some((feed, back)) = source {
+            while l.manual.is_empty() && l.abort.is_none() {
+                let Some((g, i)) = feed() else { break };
+                if g.starts_with(';') {
+                    continue;
+                }
+                if used + g.len() + 1 > l.room {
+                    *back = Some((g, i));
+                    break;
+                }
+                used += g.len() + 1;
+                batch.extend_from_slice(g.as_bytes());
+                batch.push(b'\n');
+                l.flight.push_back((g.len() + 1, i, g));
+            }
+        }
+        if !batch.is_empty() && l.port.write_all(&batch).is_err() {
+            return self.lost("The connection to the laser was lost. Check the USB cable.");
+        }
+        if l.last_paint.elapsed() > Duration::from_millis(100) && l.last_heard.elapsed() < Duration::from_millis(100) {
+            l.last_paint = Instant::now();
+            (self.repaint)();
+        }
+    }
+}
+
+fn log(s: &mut Shared, t: String) {
+    s.log.push_back(t);
+    if s.log.len() > 400 {
+        s.log.pop_front();
+    }
+}
+
+fn handle_line(l: &mut Link, s: &mut Shared, line: &str, in_job: bool) {
+    if line.starts_with('<') {
+        l.statuses += 1;
+        return parse_status(l, s, line);
+    }
+    if line == "ok" {
+        if let Some((_, i, text)) = l.flight.pop_front() {
+            if text == "$$" {
+                s.settings_rev += 1;
+            }
+            if text == "$H" {
+                l.homing = false;
+            }
+            if text == "$X" || text == "$H" {
+                s.alarm = None;
+            }
+            if i != usize::MAX {
+                if let Some(q) = &mut s.progress {
+                    q.index = i.min(q.total);
+                }
+            }
+        }
+        return;
+    }
+    if let Some(code) = line.strip_prefix("error:") {
+        let (_, i, text) = l.flight.pop_front().unwrap_or_default();
+        l.homing = false;
+        let msg = error_text(code.trim());
+        log(s, format!("{line}  ({text})"));
+        // "$I" and friends are optional on some boards.
+        if in_job && i != usize::MAX {
+            l.abort = Some(format!("The laser rejected a command: {msg}"));
+        } else if !text.starts_with("$I") {
+            s.notices.push_back(msg.to_string());
+        }
+        return;
+    }
+    log(s, line.to_string());
+    if let Some(code) = line.strip_prefix("ALARM:") {
+        let n = code.trim().parse().unwrap_or(0);
+        s.alarm = Some(n);
+        s.state = State::Alarm;
+        l.homing = false;
+        l.flight.clear();
+        l.manual.clear();
+        if in_job {
+            l.abort = Some(alarm_text(n).into());
+        }
+    } else if line.to_lowercase().starts_with("grbl") {
+        // Also appears when the board restarts by itself.
+        if in_job && !l.flight.is_empty() {
+            l.abort = Some("The laser restarted in the middle of the job. Common causes: a loose or long USB cable, or a weak power supply.".into());
+        }
+        l.welcomed = true;
+        l.flight.clear();
+        s.version = line.to_string();
+    } else if let Some((k, v)) = line.strip_prefix('$').and_then(|q| q.split_once('=')) {
+        // Some firmwares append a comment: "$30=1000 (max power)"
+        if let (Ok(k), Ok(v)) = (k.parse(), v.split_whitespace().next().unwrap_or("").parse()) {
+            s.settings.insert(k, v);
+        }
+    } else if let Some(o) = line.strip_prefix("[OPT:") {
+        let f: Vec<&str> = o.trim_end_matches(']').split(',').collect();
+        if let Some(n) = f.get(2).and_then(|n| n.parse::<usize>().ok()) {
+            l.room = n.saturating_sub(1).clamp(RX_ROOM, 1023);
+        }
+    }
+}
+
+fn parse_status(l: &mut Link, s: &mut Shared, line: &str) {
+    let mut f = line.trim_matches(['<', '>']).split('|');
+    let state = f.next().unwrap_or("").split(':').next().unwrap_or("");
+    s.state = match state {
+        "Idle" => State::Idle,
+        "Run" => State::Run,
+        "Hold" => State::Hold,
+        "Jog" => State::Jog,
+        "Alarm" => State::Alarm,
+        "Home" => State::Home,
+        "Door" => State::Door,
+        _ => State::Other,
+    };
+    if s.state == State::Alarm && l.flight.is_empty() && s.alarm.is_none() {
+        s.alarm = Some(0);
+    }
+    if !matches!(s.state, State::Alarm) && s.alarm == Some(0) {
+        s.alarm = None;
+    }
+    let vec3 = |v: &str| -> Option<[f64; 3]> {
+        let n: Vec<f64> = v.split(',').map_while(|q| q.parse().ok()).collect();
+        (n.len() >= 2).then(|| [n[0], n[1], n.get(2).copied().unwrap_or(0.0)])
+    };
+    let mut wpos = None;
+    for q in f {
+        let Some((k, v)) = q.split_once(':') else { continue };
+        match k {
+            "MPos" => s.mpos = vec3(v).unwrap_or(s.mpos),
+            "WPos" => wpos = vec3(v),
+            "WCO" => s.wco = vec3(v).unwrap_or(s.wco),
+            _ => {}
+        }
+    }
+    if let Some(w) = wpos {
+        s.mpos = std::array::from_fn(|i| w[i] + s.wco[i]);
+    }
+}
+
+fn open_net(addr: &str) -> Result<Box<dyn Port>, String> {
+    use std::net::ToSocketAddrs;
+    let full = if addr.contains(':') { addr.to_string() } else { format!("{addr}:23") };
+    let bad = |e: String| format!("Could not reach {full} ({e}). Is the laser on the same network?");
+    let ip = full.to_socket_addrs().map_err(|e| bad(e.to_string()))?.next().ok_or_else(|| bad("unknown address".into()))?;
+    let s = std::net::TcpStream::connect_timeout(&ip, Duration::from_secs(4)).map_err(|e| bad(e.to_string()))?;
+    let _ = s.set_nodelay(true);
+    s.set_read_timeout(Some(Duration::from_millis(10))).map_err(|e| bad(e.to_string()))?;
+    let _ = s.set_write_timeout(Some(Duration::from_secs(3)));
+    Ok(Box::new(NetLink(s)))
+}
+
+fn port_error(e: &str) -> String {
+    let low = e.to_lowercase();
+    if low.contains("denied") || low.contains("permission") {
+        if cfg!(target_os = "linux") {
+            "Linux did not allow access to the USB port. Run  sudo usermod -aG dialout $USER  then log out and in again.".into()
+        } else {
+            "The USB port is in use. Close LightBurn, LaserGRBL or any other laser program and try again.".into()
+        }
+    } else if low.contains("busy") {
+        "The USB port is in use. Close any other laser program and try again.".into()
+    } else {
+        format!("The USB port could not be opened ({e}).")
+    }
+}
+
+pub fn error_text(code: &str) -> &'static str {
+    match code {
+        "5" => "Homing is switched off in the laser's settings.",
+        "8" => "The laser is busy. Wait until it stops moving.",
+        "9" => "The laser is locked. Press Unlock (or Home) first.",
+        "15" => "That move would leave the work area.",
+        "20" => "The laser's firmware does not know one of the commands.",
+        "22" => "No speed was set for this move.",
+        _ => "The laser did not understand a command.",
+    }
+}
+
+pub fn alarm_text(code: u32) -> &'static str {
+    match code {
+        1 => "The laser hit an end switch. Move the head away from the edge, then unlock.",
+        2 => "The job would have left the machine's work area, so it was stopped.",
+        3 => "The laser was stopped while moving, so its position may be slightly off. Unlock and check the start position.",
+        4 | 5 => "The probe did not work as expected.",
+        6..=9 => "Homing did not finish. Check that nothing blocks the head and that the end switches work.",
+        _ => "The laser is locked for safety. Home it, or unlock it if the head is where you expect.",
+    }
+}

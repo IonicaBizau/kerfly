@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Kerfly
+Comment=Laser cutting and engraving
+Exec=kerfly %f
+Icon=kerfly
+Categories=Graphics;Engineering;

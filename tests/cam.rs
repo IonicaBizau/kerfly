@@ -1,0 +1,139 @@
+use kerfly::{cam, doc::*, geom::*, job::*};
+use std::sync::{Arc, atomic::AtomicBool};
+
+fn vector(paths: Vec<Path>, step: u32) -> Object {
+    Object::new("t", step, Affine::IDENTITY, Shape::Vector(Arc::new(vec![Sub { paths, even_odd: true, ..Default::default() }])))
+}
+fn project(objs: Vec<Object>) -> Project {
+    let mut q = Project::default();
+    objs.into_iter().for_each(|o| {
+        q.add(o);
+    });
+    q
+}
+fn build(q: &Project, m: &Machine) -> Job {
+    cam::build(q, m, true, &AtomicBool::new(false)).ok().unwrap()
+}
+fn burnt(j: &Job) -> f64 {
+    j.moves.windows(2).filter(|w| w[1].power() > 0.0).map(|w| w[0].p().dist(w[1].p())).sum()
+}
+
+#[test]
+fn engraves_before_cutting_and_holes_before_outline() {
+    let q = project(vec![
+        vector(vec![Path::rect(10., 10., 50., 50.), Path::rect(20., 20., 5., 5.)], 4),
+        vector(vec![Path::rect(30., 30., 10., 10.)], 1),
+    ]);
+    let j = build(&q, &Machine::default());
+    let kinds: Vec<OpKind> = j.events.iter().filter_map(|e| if let Event::Step { kind, .. } = &e.1 { Some(*kind) } else { None }).collect();
+    assert_eq!(kinds, [OpKind::Engrave, OpKind::Cut]);
+    let cut = &j.moves[j.events[1].0..];
+    let hole = cut.iter().position(|m| m.p().dist(p(20., 20.)) < 0.01).unwrap();
+    let outer = cut.iter().position(|m| m.p().dist(p(10., 10.)) < 0.01).unwrap();
+    assert!(hole < outer);
+}
+
+#[test]
+fn engraving_covers_the_area_and_stays_on_the_bed() {
+    let q = project(vec![vector(vec![Path::rect(0., 0., 40., 10.)], 1)]);
+    let m = Machine::default();
+    let j = build(&q, &m);
+    assert!((burnt(&j) * 0.1 - 400.0).abs() < 12.0, "{}", burnt(&j) * 0.1);
+    let t = j.travel.unwrap();
+    assert!(t.min.x >= 0.0 && t.min.y >= 0.0);
+    assert!(t.max.x > 41.0, "has run-up on the free side");
+}
+
+#[test]
+fn far_apart_islands_are_not_swept_together() {
+    let sq = |x: f64| vector(vec![Path::rect(x, 20., 10., 10.)], 1);
+    let secs = |v| build(&project(v), &Machine::default()).seconds;
+    let (one, near, far) = (secs(vec![sq(20.)]), secs(vec![sq(20.), sq(32.)]), secs(vec![sq(20.), sq(320.)]));
+    assert!(far < one * 2.0 + 4.0, "{far} vs {one}");
+    assert!(near < one * 1.5, "close islands share a sweep: {near} vs {one}");
+}
+
+#[test]
+fn tall_narrow_areas_are_swept_along_their_long_side() {
+    let q = |w, h| build(&project(vec![vector(vec![Path::rect(50., 50., w, h)], 1)]), &Machine::default()).seconds;
+    assert!((q(4.0, 100.0) / q(100.0, 4.0) - 1.0).abs() < 0.1);
+}
+
+#[test]
+fn kerf_grows_parts_and_shrinks_holes() {
+    let mut q = project(vec![vector(vec![Path::rect(10., 10., 50., 50.), Path::rect(20., 20., 10., 10.)], 4)]);
+    q.steps[3].kerf = 0.2;
+    let j = build(&q, &Machine::default());
+    let b = j.burn.unwrap();
+    assert!((b.w() - 50.2).abs() < 0.01, "{}", b.w());
+    assert!((burnt(&j) - (4.0 * 50.2 + 4.0 * 9.8)).abs() < 0.1, "{}", burnt(&j));
+}
+
+#[test]
+fn tabs_leave_bridges() {
+    let mut q = project(vec![vector(vec![Path::rect(10., 10., 50., 50.)], 4)]);
+    q.steps[3].tabs = 4;
+    q.steps[3].tab_width = 1.0;
+    assert!((burnt(&build(&q, &Machine::default())) - 196.0).abs() < 0.01);
+}
+
+#[test]
+fn time_estimate_matches_hand_calculation() {
+    let m = Machine { accel: [1000.0; 2], ..Default::default() };
+    let mut j = Job::default();
+    j.push(p(0., 0.), 6000., RAPID);
+    j.push(p(100., 0.), 6000., 5000);
+    j.finish(&m);
+    // 100 mm/s, 1000 mm/s²: 0.1 s up, 0.1 s down, 90 mm cruising
+    assert!((j.seconds - 1.1).abs() < 0.01, "{}", j.seconds);
+}
+
+#[test]
+fn gcode_is_safe_compact_and_resumable() {
+    let q = project(vec![vector(vec![Path::rect(10., 10., 50., 50.)], 4), vector(vec![Path::rect(30., 30., 10., 10.)], 1)]);
+    let m = Machine::default();
+    let j = build(&q, &m);
+    let g: Vec<String> = j.gcode(&m, p(0., 0.), 0).collect();
+    let mut s = 0i64;
+    for l in &g {
+        if let Some(i) = l.find('S') {
+            s = l[i + 1..].chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse().unwrap();
+        }
+        assert!(l.len() < 70);
+        assert!(!(l.starts_with("G0") && s != 0), "travel with laser on: {l}");
+    }
+    assert_eq!(g[g.len() - 2], "M5S0");
+    let half = j.moves.len() / 2;
+    let r: Vec<String> = j.gcode(&m, p(0., 0.), half).collect();
+    assert!(r.iter().take(8).any(|l| l.starts_with("M4")));
+    let tail = 20;
+    assert_eq!(r[r.len() - tail..], g[g.len() - tail..]);
+}
+
+#[test]
+fn dense_photo_never_outruns_the_serial_link() {
+    let (w, h) = (400usize, 60usize);
+    let luma = (0..w * h).map(|i| ((i * 7919) % 256) as u8).collect();
+    for tone in Tone::ALL {
+        let mut q = Project::default();
+        q.steps[1].speed = 9000.0;
+        q.add(Object::new("p", 2, Affine::scale(0.1, 0.1).then(Affine::translate(100., 100.)), Shape::Picture(Arc::new(Picture { w, h, luma: Vec::clone(&luma) }), Adjust { tone, ..Default::default() })));
+        let m = Machine::default();
+        let j = build(&q, &m);
+        let bytes: usize = j.gcode(&m, p(0., 0.), 0).map(|l| l.len() + 1).sum();
+        // nominal duration if the machine ran each move at its programmed feed
+        let secs: f64 = j.moves.windows(2).map(|w| w[0].p().dist(w[1].p()) / (w[1].feed as f64 / 60.0)).sum();
+        assert!(bytes as f64 / secs < 11520.0, "{tone:?}: {} B/s", bytes as f64 / secs);
+    }
+}
+
+#[test]
+fn big_photo_is_fast_to_prepare() {
+    let (w, h) = (4000usize, 4000usize);
+    let luma = (0..w * h).map(|i| ((i % w) * 255 / w) as u8 ^ ((i / w) / 16) as u8).collect();
+    let mut q = Project::default();
+    q.add(Object::new("p", 2, Affine::scale(0.1, 0.1), Shape::Picture(Arc::new(Picture { w, h, luma }), Adjust::default())));
+    let t = std::time::Instant::now();
+    let j = build(&q, &Machine::default());
+    eprintln!("400x400 mm photo: {} moves in {:?}, burn time {:.0} min", j.moves.len(), t.elapsed(), j.seconds / 60.0);
+}
