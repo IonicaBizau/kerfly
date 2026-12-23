@@ -27,7 +27,24 @@ Get the latest version from the [releases page](https://github.com/IonicaBizau/k
 
 No laser at hand? *Connect laser → More ways to connect → Use the practice laser* simulates one.
 
-In drawings, filled shapes are engraved, blue or green lines are drawn lightly, and other lines are cut. One click changes it.
+### Colours decide what happens
+
+| In an SVG or DXF | Kerfly |
+| --- | --- |
+| Filled shapes (SVG) | engraves them |
+| Red lines | cuts them |
+| Blue, cyan or green lines | draws them lightly |
+| Black and other lines | cuts them; if the file also has red lines, draws them lightly |
+
+Every line colour can be changed with one click after importing. Boxes.py files are recognised and use their own colours.
+Try it with [the piggy bank](piggy-bank-sheet-1-of-1-laser.svg) for 3 mm plywood:
+
+![Piggy bank sheet](docs/piggy-bank.png)
+
+### Settings are remembered
+
+Your last cut and engrave settings are kept for each material and laser strength, and are back the next time you start
+Kerfly. *Back to suggested values* undoes your changes.
 
 ## Focus & tests
 
@@ -68,7 +85,8 @@ Where is the bed out of focus? The map shows it (sample data):
 - The laser is driven by its own thread. Imports, toolpaths and previews run on others.
 - If a graphics driver fails at startup, Kerfly tries another: DirectX 12/Metal/Vulkan, then OpenGL, then processor-only drawing.
 - Unsaved work is kept every 20 seconds and offered again after a crash or power cut.
-- Interrupted burns can be continued from where they stopped, as long as the material has not moved.
+- Interrupted burns can be continued from where they stopped, as long as the material has not moved. If the laser may have lost its position, Kerfly says so instead of guessing.
+- Speed and power can be adjusted while burning; the space bar pauses.
 - The computer is kept awake during a burn.
 
 Settings, `crash.log` and the recovery file are in `%APPDATA%\Kerfly`, `~/Library/Application Support/Kerfly` or `~/.config/Kerfly`.

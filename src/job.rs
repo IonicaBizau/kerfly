@@ -167,7 +167,7 @@ impl Job {
 
     /// Lines of G-code, generated lazily. `shift` moves the job on the bed; `from` resumes part-way.
     pub fn gcode<'a>(&'a self, m: &'a Machine, shift: P, from: usize) -> Gcode<'a> {
-        Gcode { job: self, m, shift, i: from, resume: from > 0, ev: 0, stage: 0, last: None, feed: 0, s: -1, rapid: None, out: Default::default() }
+        Gcode { job: self, m, shift, i: from, resume: from > 0, ev: 0, stage: 0, last: None, feed: 0, s: -1, rapid: None, z0: None, z: 0.0, out: Default::default() }
     }
 }
 
@@ -183,6 +183,9 @@ pub struct Gcode<'a> {
     feed: u16,
     s: i64,
     rapid: Option<bool>,
+    /// Height at the very start of the job, if known. Needed to continue a job that lowers the head between passes.
+    pub z0: Option<f64>,
+    z: f64,
     out: std::collections::VecDeque<String>,
 }
 
@@ -217,9 +220,11 @@ impl Gcode<'_> {
                 self.s = 0;
             }
             Event::Z(d) => {
-                // On resume the head is already at whatever height it stopped at.
+                self.z += d;
                 if !replay {
-                    let mut l = "G91G0".to_string();
+                    // S0: without GRBL's laser mode the beam would otherwise stay on while the head moves.
+                    self.s = 0;
+                    let mut l = "S0G91G0".to_string();
                     coord(&mut l, 'Z', (d * 1000.0).round() as i64);
                     self.out.push_back(l);
                     self.out.push_back("G90".into());
@@ -282,6 +287,12 @@ impl Iterator for Gcode<'_> {
                         while self.ev < job.events.len() && job.events[self.ev].0 < self.i {
                             self.apply_event(&job.events[self.ev].1, true);
                             self.ev += 1;
+                        }
+                        if let (Some(z), true) = (self.z0, job.events.iter().any(|e| matches!(e.1, Event::Z(_)))) {
+                            let mut l = "S0G0".to_string();
+                            coord(&mut l, 'Z', ((z + self.z) * 1000.0).round() as i64);
+                            self.out.push_back(l);
+                            self.rapid = None;
                         }
                         let at = job.moves[self.i.min(job.moves.len()) - 1];
                         self.line(&Move { s: RAPID, ..at });

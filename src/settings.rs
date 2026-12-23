@@ -1,6 +1,6 @@
 //! Everything remembered between sessions.
 use crate::doc::*;
-use crate::materials::Preset;
+use crate::materials::{MATERIALS, Preset};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -17,6 +17,10 @@ pub enum Placement {
 pub struct Settings {
     pub machine: Machine,
     pub presets: Vec<Preset>,
+    /// The cut and engrave settings last used for each material.
+    pub memory: Vec<Remembered>,
+    /// The material used last.
+    pub material: Option<String>,
     pub dark: bool,
     pub mm_per_sec: bool,
     pub placement: Placement,
@@ -30,6 +34,8 @@ impl Default for Settings {
         Settings {
             machine: Machine::default(),
             presets: vec![],
+            memory: vec![],
+            material: None,
             dark: false,
             mm_per_sec: false,
             placement: Placement::Bed,
@@ -38,6 +44,14 @@ impl Default for Settings {
             zoom: 1.0,
         }
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Remembered {
+    pub material: String,
+    /// Settings for a 10 W laser are wrong for a 40 W one.
+    pub watts: f64,
+    pub steps: Vec<Step>,
 }
 
 /// KERFLY_HOME overrides the location (portable use and tests).
@@ -55,6 +69,7 @@ impl Settings {
         match serde_json::from_slice::<Settings>(&data) {
             Ok(mut s) => {
                 s.machine.sanitize();
+                s.memory.iter_mut().flat_map(|q| &mut q.steps).for_each(Step::sanitize);
                 s.zoom = if s.zoom.is_finite() { s.zoom.clamp(0.6, 2.0) } else { 1.0 };
                 s
             }
@@ -69,6 +84,48 @@ impl Settings {
         if let Ok(d) = serde_json::to_vec_pretty(self) {
             let _ = write_atomic(&home().join("settings.json"), &d);
         }
+    }
+    /// Remember steps for a material. With `before`, only the kinds of step that really changed are updated, so a small
+    /// edit in an old project does not bring back all of its old values.
+    pub fn learn(&mut self, material: &str, now: &[Step], before: Option<&[Step]>) {
+        if MATERIALS.iter().any(|q| q.danger && q.name == material) {
+            return;
+        }
+        let on = |s: &Step| Step { enabled: true, ..s.clone() };
+        let mut steps: Vec<Step> = match (before, self.recall(material)) {
+            (Some(_), Some(known)) => known.clone(),
+            _ => now.iter().map(on).collect(),
+        };
+        if let Some(before) = before {
+            let changed: Vec<Step> = now.iter().map(on).filter(|s| before.iter().find(|q| q.id == s.id).map(on).as_ref() != Some(s)).collect();
+            if changed.is_empty() {
+                return;
+            }
+            for c in changed {
+                match steps.iter_mut().find(|s| s.kind == c.kind) {
+                    Some(s) => *s = c,
+                    None => steps.push(c),
+                }
+            }
+        }
+        let watts = self.machine.watts;
+        self.memory.retain(|q| q.material != material || q.watts != watts);
+        self.memory.insert(0, Remembered { material: material.into(), watts, steps });
+        self.memory.truncate(100);
+        self.material = Some(material.into());
+    }
+    pub fn recall(&self, material: &str) -> Option<&Vec<Step>> {
+        self.memory.iter().find(|q| q.material == material && q.watts == self.machine.watts).map(|q| &q.steps)
+    }
+    /// An empty project that starts with the settings used last time.
+    pub fn fresh_project(&self) -> Project {
+        let mut q = Project::default();
+        if let Some((m, st)) = self.material.as_ref().and_then(|m| Some((m, self.recall(m)?))) {
+            if !st.is_empty() {
+                (q.material, q.steps) = (m.clone(), st.clone());
+            }
+        }
+        q
     }
     pub fn remember(&mut self, f: &std::path::Path) {
         self.recent.retain(|q| q != f);

@@ -535,11 +535,10 @@ impl App {
                         st.passes = 1;
                         st.interval = iv;
                     }
-                    self.project.material.clear();
                     if b {
                         self.dialog = Dialog::SavePreset(String::new());
                     } else {
-                        self.toast(GOOD, "Your project now uses these settings");
+                        self.toast(GOOD, "Settings applied, and remembered for this material");
                     }
                 }
             });

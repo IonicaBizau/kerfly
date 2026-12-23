@@ -49,11 +49,22 @@ pub enum Dialog {
     SavePreset(String),
 }
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub enum After {
     New,
     Open,
+    Load(PathBuf),
     Quit,
+}
+
+/// What is needed to continue an interrupted burn.
+#[derive(Clone)]
+struct LastBurn {
+    job: Arc<Job>,
+    shift: P,
+    label: String,
+    park: P,
+    z0: f64,
 }
 
 struct Toast {
@@ -113,7 +124,14 @@ pub struct App {
     net_addr: String,
     seen_settings: u32,
     last_phase: Option<Phase>,
-    last_burn: Option<(Arc<Job>, P, String)>,
+    last_burn: Option<LastBurn>,
+    /// A project to open once the restore question is answered.
+    pending: Option<PathBuf>,
+    /// Laser power the current settings were made for.
+    watts: f64,
+    last_edit: Instant,
+    /// Columns, rows and gap for "copies in a grid".
+    pub grid: (u32, u32, f64),
     /// Which corner of the job sits under the laser head, 0..=2 each way.
     anchor: (u8, u8),
     pub tests: tests_tab::Tests,
@@ -130,7 +148,8 @@ impl App {
         let (c1, c2) = (ctx.clone(), ctx.clone());
         // Fonts take a moment to scan on slow disks: do it now, in the background.
         std::thread::spawn(|| import::font_families().len());
-        let project = Project::default();
+        let project = settings.fresh_project();
+        let watts = settings.machine.watts;
         let recover = home().join("recovery.kerfly");
         let dialog = if recover.exists() {
             Dialog::Recover
@@ -183,6 +202,10 @@ impl App {
             seen_settings: 0,
             last_phase: None,
             last_burn: None,
+            pending: None,
+            watts,
+            last_edit: Instant::now(),
+            grid: (2, 1, 2.0),
             anchor: (0, 0),
             burn: Burn::Design,
             crashes: vec![],
@@ -207,16 +230,14 @@ impl App {
     pub fn open_path(&mut self, path: &FsPath, at: Option<P>, ctx: &egui::Context) {
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
         if ext == "kerfly" {
-            match Project::load(path) {
-                Ok(q) => {
-                    self.replace(q);
-                    self.file = Some(path.into());
-                    self.settings.remember(path);
-                }
-                Err(e) => self.toast(BAD, e),
+            if self.dialog == Dialog::Recover {
+                self.pending = Some(path.into());
+            } else {
+                self.guarded(After::Load(path.into()), ctx);
             }
             return;
         }
+        self.settings.remember(path);
         self.loading += 1;
         let (tx, path, ctx) = (self.loads.0.clone(), path.to_path_buf(), ctx.clone());
         std::thread::spawn(move || {
@@ -227,12 +248,32 @@ impl App {
         });
     }
 
+    fn load_project(&mut self, path: &FsPath) {
+        match Project::load(path) {
+            Ok(q) => {
+                self.replace(q);
+                forget_recovery();
+                self.file = Some(path.into());
+                self.settings.remember(path);
+            }
+            Err(e) => self.toast(BAD, e),
+        }
+    }
+
+    /// Keep changed cut and engrave settings for next time.
+    fn learn(&mut self) {
+        let same = self.project.material == self.committed.material;
+        if !same || self.project.steps != self.committed.steps {
+            self.settings.learn(&self.project.material, &self.project.steps, same.then_some(&self.committed.steps[..]));
+        }
+    }
+
     pub fn place(&mut self, got: Imported, at: Option<P>) {
         let b = got.objects.iter().fold(BBox::EMPTY, |b, o| b.union(&o.1.bbox()));
         let m = &self.settings.machine;
         let mut k = 1.0;
-        let room = (m.bed_w * 0.98 / b.w().max(1e-6)).min(m.bed_h * 0.98 / b.h().max(1e-6));
-        if room < 1.0 {
+        let room = (m.bed_w / b.w().max(1e-6)).min(m.bed_h / b.h().max(1e-6));
+        if room < 0.9999 {
             k = room;
         }
         let c = at.unwrap_or(p(m.bed_w / 2.0, m.bed_h / 2.0));
@@ -244,7 +285,10 @@ impl App {
             self.selection.push(id);
         }
         if k < 1.0 {
-            self.toast(WARN, format!("The drawing is larger than the bed, so it was scaled to {:.0} %.", k * 100.0));
+            self.toast(WARN, format!("The drawing is larger than the bed, so it was shrunk to {:.0} %. Parts that must fit together will be too small.", k * 100.0));
+        }
+        if let Some(t) = got.summary {
+            self.toast(GOOD, t);
         }
         for n in got.notes {
             self.toast(WARN, n);
@@ -264,7 +308,6 @@ impl App {
         self.file = None;
         self.planned_for = None;
         self.drag = None;
-        let _ = std::fs::remove_file(home().join("recovery.kerfly"));
     }
 
     pub fn save(&mut self, ask: bool) -> bool {
@@ -299,8 +342,12 @@ impl App {
     fn after(&mut self, a: After, ctx: &egui::Context) {
         self.dialog = Dialog::None;
         match a {
-            After::New => self.replace(Project { steps: self.project.steps.clone(), material: self.project.material.clone(), ..Default::default() }),
+            After::New => {
+                self.replace(Project { steps: self.project.steps.clone(), material: self.project.material.clone(), ..Default::default() });
+                forget_recovery();
+            }
             After::Open => self.ask_open(ctx, true),
+            After::Load(f) => self.load_project(&f),
             After::Quit => {
                 self.quitting = true;
                 let _ = std::fs::remove_file(home().join("recovery.kerfly"));
@@ -321,7 +368,7 @@ impl App {
             d.add_filter("Pictures and drawings", &["svg", "svgz", "dxf", "png", "jpg", "jpeg", "bmp", "gif", "webp", "tif", "tiff"])
         };
         for f in d.pick_files().unwrap_or_default().into_iter().take(if project { 1 } else { 50 }) {
-            self.open_path(&f, None, ctx);
+            if project { self.load_project(&f) } else { self.open_path(&f, None, ctx) }
         }
     }
 
@@ -402,13 +449,17 @@ impl App {
     pub fn undo(&mut self) {
         if let Some(q) = self.undo.pop() {
             self.redo.push(std::mem::replace(&mut self.project, q));
+            self.learn();
             self.committed = self.project.clone();
+            self.planned_for = None; // or Start would burn the design from before
         }
     }
     pub fn redo(&mut self) {
         if let Some(q) = self.redo.pop() {
             self.undo.push(std::mem::replace(&mut self.project, q));
+            self.learn();
             self.committed = self.project.clone();
+            self.planned_for = None; // or Start would burn the design from before
         }
     }
 
@@ -434,8 +485,12 @@ impl App {
         if hit(cmd, Key::N) {
             self.guarded(After::New, &ctx);
         }
+        if !ctx.egui_wants_keyboard_input() && self.laser.view().busy() && hit(Modifiers::NONE, Key::Space) {
+            let paused = self.laser.view().progress.as_ref().is_some_and(|q| q.phase == Phase::Paused);
+            self.laser.send(if paused { Cmd::Resume } else { Cmd::Pause });
+        }
         // Everything below would fight with typing in a text box.
-        if ctx.egui_wants_keyboard_input() || self.tab != Tab::Design {
+        if ctx.egui_wants_keyboard_input() || self.tab == Tab::Tests {
             return;
         }
         if hit(cmd | Modifiers::SHIFT, Key::Z) || hit(cmd, Key::Y) {
@@ -443,6 +498,9 @@ impl App {
         }
         if hit(cmd, Key::Z) {
             self.undo();
+        }
+        if self.tab != Tab::Design {
+            return;
         }
         if hit(cmd, Key::A) {
             self.selection = self.project.objects.iter().map(|o| o.id).collect();
@@ -516,8 +574,14 @@ impl App {
     }
 
     pub fn launch(&mut self, job: Arc<Job>, shift: P, from: usize, label: String) {
-        let park = self.laser.view().wpos();
-        self.last_burn = Some((job.clone(), shift, label.clone()));
+        let (park, z0) = match (from > 0, &self.last_burn) {
+            (true, Some(b)) => (b.park, b.z0),
+            _ => {
+                let s = self.laser.view();
+                (s.wpos(), s.z())
+            }
+        };
+        self.last_burn = Some(LastBurn { job: job.clone(), shift, label: label.clone(), park, z0 });
         // Forget the previous job first, or its "finished" would be taken for this one's.
         self.laser.view().progress = None;
         self.last_phase = None;
@@ -527,7 +591,8 @@ impl App {
             shift,
             from,
             label,
-            park: Some(if from > 0 { self.settings.machine.to_machine(shift) } else { park }),
+            park: Some(park),
+            z0: Some(z0),
         })));
     }
 
@@ -555,6 +620,27 @@ impl App {
         self.last_burn = keep;
     }
 
+    /// After homing the controller knows the true position. If the work coordinates then put the job outside the
+    /// machine's travel, returns the command that puts zero back on the bed corner.
+    fn zero_fix(&self, s: &crate::grbl::Shared, job: &Job) -> Option<String> {
+        let b = job.burn?;
+        let travel = [*s.settings.get(&130)?, *s.settings.get(&131)?];
+        if !s.homed || travel.iter().any(|t| *t < 10.0) {
+            return None;
+        }
+        let m = &self.settings.machine;
+        let (a, c) = (m.to_machine(b.min), m.to_machine(b.max));
+        let spans = [(a.x.min(c.x), a.x.max(c.x)), (a.y.min(c.y), a.y.max(c.y))];
+        let mut wrong = false;
+        let zero: [f64; 2] = std::array::from_fn(|i| {
+            // Many machines count from 0 down to minus the travel after homing.
+            let lo = if s.mpos[i] < -0.5 { -travel[i] } else { 0.0 };
+            wrong |= spans[i].0 + s.wco[i] < lo - 0.5 || spans[i].1 + s.wco[i] > lo + travel[i] + 0.5;
+            lo
+        });
+        wrong.then(|| format!("G92.1\nG10L2P1X{:.3}Y{:.3}", zero[0], zero[1]))
+    }
+
     /// Problems to show before burning: (blocking, message).
     pub fn checks(&self, job: &Job, shift: P, on_bed: bool) -> Vec<(bool, String)> {
         let m = &self.settings.machine;
@@ -579,7 +665,15 @@ impl App {
             v.push((true, "There is nothing to burn yet.".into()));
         }
         if s.laser_mode_off() {
-            v.push((false, "Laser mode is switched off in your laser's settings. Corners may burn too dark.".into()));
+            // Without it the head stops with the beam on at every change of power.
+            let raster = job.events.iter().any(|e| matches!(&e.1, Event::Step { kind, .. } if kind.is_raster()));
+            v.push((raster, "Laser mode is switched off in your laser's settings. The beam would burn dark spots.".into()));
+        }
+        if on_bed && self.zero_fix(&s, job).is_some() {
+            v.push((false, "The laser's zero point is not at the corner of the bed, probably set by another program. The job would end up in the wrong place.".into()));
+        }
+        if crate::materials::MATERIALS.iter().any(|q| q.danger && q.name == self.project.material) {
+            v.push((true, "Never laser this material: it releases poisonous gas.".into()));
         }
         v.extend(job.notes.iter().map(|n| (false, n.clone())));
         v
@@ -745,6 +839,8 @@ impl App {
             } else if self.unsaved() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 self.dialog = Dialog::Unsaved(After::Quit);
+            } else if self.dialog != Dialog::Recover {
+                forget_recovery();
             }
         }
     }
@@ -763,8 +859,23 @@ impl App {
 
     fn housekeeping(&mut self, ctx: &egui::Context) {
         let idle = self.drag.is_none() && !ctx.input(|i| i.pointer.any_down());
+        if idle && self.watts != self.settings.machine.watts {
+            self.watts = self.settings.machine.watts;
+            if !self.project.material.is_empty() {
+                self.use_material(self.project.material.clone());
+                self.toast(GOOD, format!("Speeds and powers now suit a {} W laser", self.watts));
+            }
+        }
         if idle && self.project != self.committed {
-            self.undo.push(std::mem::replace(&mut self.committed, self.project.clone()));
+            self.learn();
+            // A typed word or a series of nudges is one step to undo, not twenty.
+            let arrows = [Key::ArrowLeft, Key::ArrowRight, Key::ArrowUp, Key::ArrowDown];
+            let typing = ctx.egui_wants_keyboard_input() || ctx.input(|i| arrows.iter().any(|k| i.key_down(*k)));
+            let old = std::mem::replace(&mut self.committed, self.project.clone());
+            if !typing || self.last_edit.elapsed() > Duration::from_millis(1200) || self.undo.is_empty() {
+                self.undo.push(old);
+            }
+            self.last_edit = Instant::now();
             if self.undo.len() > 100 {
                 self.undo.remove(0);
             }
@@ -888,7 +999,7 @@ impl App {
     }
 
     fn progress_bar(&mut self, ui: &mut Ui, q: crate::grbl::Progress) {
-        let job = if q.label == "Outline" { None } else { self.last_burn.as_ref().map(|b| b.0.clone()) };
+        let job = if q.label == "Outline" { None } else { self.last_burn.as_ref().map(|b| b.job.clone()) };
         let frac = match &job {
             Some(j) if j.seconds > 0.0 => (j.time_at(q.index) / j.seconds).clamp(0.0, 1.0),
             _ => q.index as f64 / q.total.max(1) as f64,
@@ -923,16 +1034,42 @@ impl App {
                     } else if ui.add(big_btn(Icon::Pause, "Pause", Color32::from_rgb(92, 99, 112))).clicked() {
                         self.laser.send(Cmd::Pause);
                     }
+                    if q.label != "Outline" {
+                        let over = self.laser.view().over;
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        for (i, text, reset) in [(1, "Power", 0x99u8), (0, "Speed", 0x90)] {
+                            ui.add_space(8.0);
+                            if ui.button("+").on_hover_text(format!("{text} up 10 %")).clicked() {
+                                self.laser.send(Cmd::Adjust(reset + 1));
+                            }
+                            let v = if over[i] == 0 { 100 } else { over[i] };
+                            if ui.add(egui::Label::new(format!("{text} {v} %")).sense(Sense::click())).on_hover_text("Adjusts the burn while it runs. Click to go back to 100 %").clicked() {
+                                self.laser.send(Cmd::Adjust(reset));
+                            }
+                            if ui.button("−").on_hover_text(format!("{text} down 10 %")).clicked() {
+                                self.laser.send(Cmd::Adjust(reset + 2));
+                            }
+                        }
+                    }
                 } else {
                     if ui.add(Btn { icon: None, ..big_btn(Icon::Stop, "Done", Color32::from_rgb(92, 99, 112)) }).clicked() {
                         self.laser.view().progress = None;
                     }
-                    if let (Some((j, shift, label)), true) = (self.last_burn.clone(), self.laser.view().state == State::Idle && q.index > 0) {
+                    let (state, unsure, planner) = {
+                        let s = self.laser.view();
+                        (s.state, s.unsure, s.planner)
+                    };
+                    if state == State::Alarm {
+                        self.unlock_buttons(ui);
+                    }
+                    if unsure {
+                        ui.add(egui::Label::new("The exact position was lost, so this burn cannot be continued.").wrap());
+                    } else if let (Some(b), true) = (self.last_burn.clone(), state == State::Idle && q.index > 0) {
                         let tip = "Continues where it stopped. Only use this if the material has not moved.";
                         if ui.add(big_btn(Icon::Play, "Continue burn", GOOD).size(150.0, 40.0)).on_hover_text(tip).clicked() {
-                            // A few moves of overlap hide the seam.
-                            let from = q.index.saturating_sub(18).max(1);
-                            self.launch(j, shift, from, label);
+                            // Moves the controller had accepted but not carried out are gone; a few more hide the seam.
+                            let from = q.index.saturating_sub(planner.max(15) + 3).max(1);
+                            self.launch(b.job, b.shift, from, b.label);
                         }
                     }
                 }
@@ -954,9 +1091,10 @@ impl App {
             },
             _ => (self.job.clone(), self.shift()),
         };
+        let wide = ui.available_width() > 940.0;
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
-                ui.set_width(210.0);
+                ui.set_width(if wide { 210.0 } else { 130.0 });
                 ui.spacing_mut().item_spacing.y = 2.0;
                 match job.burn {
                     Some(b) => {
@@ -970,9 +1108,11 @@ impl App {
                 }
             });
             if self.tab != Tab::Tests {
-                ui.label("Burn position:");
+                if wide {
+                    ui.label("Burn position:");
+                }
                 ui.scope(|ui| {
-                    ui.set_max_width(250.0);
+                    ui.set_max_width(if wide { 250.0 } else { 200.0 });
                     segmented(ui, &mut self.settings.placement, &[
                         (Placement::Bed, "As drawn", "Burn at the exact spot shown on the bed"),
                         (Placement::Head, "At the laser", "Burn wherever the laser head is now: handy for machines without end switches"),
@@ -1092,10 +1232,10 @@ impl App {
                     ui.label("This project has changes that are not saved yet.");
                     ui.horizontal(|ui| {
                         if ui.add(Btn { icon: None, ..big_btn(Icon::Save, "Save", GOOD) }).clicked() && self.save(false) {
-                            self.after(a, ctx);
+                            self.after(a.clone(), ctx);
                         }
                         if ui.add(Btn { icon: None, ..big_btn(Icon::Trash, "Don't save", Color32::from_rgb(92, 99, 112)) }).clicked() {
-                            self.after(a, ctx);
+                            self.after(a.clone(), ctx);
                         }
                         if ui.button("Cancel").clicked() {
                             self.dialog = Dialog::None;
@@ -1110,7 +1250,8 @@ impl App {
                             self.dialog = Dialog::None;
                         }
                         if ui.add(big_btn(Icon::Stop, "Stop and close", BAD).size(160.0, 40.0)).clicked() {
-                            self.after(After::Quit, ctx);
+                            self.laser.send(Cmd::Stop);
+                            self.guarded(After::Quit, ctx);
                         }
                     });
                 }
@@ -1129,9 +1270,15 @@ impl App {
                                 Err(e) => self.toast(BAD, e),
                             }
                             self.dialog = next;
+                            if self.pending.take().is_some() {
+                                self.toast(WARN, "Your restored design is open. Save it, then open the other file again.");
+                            }
                         } else if ui.button("Start fresh").clicked() {
                             let _ = std::fs::remove_file(f);
                             self.dialog = next;
+                            if let Some(f) = self.pending.take() {
+                                self.load_project(&f);
+                            }
                         }
                     });
                 }
@@ -1299,6 +1446,12 @@ impl App {
         if self.laser.view().state == State::Alarm {
             self.unlock_buttons(ui);
         }
+        let fix = on_bed.then(|| self.zero_fix(&self.laser.view(), &job)).flatten();
+        if let Some(g) = fix {
+            if ui.button("Put zero back at the bed corner (recommended)").clicked() {
+                self.laser.send(Cmd::Line(g));
+            }
+        }
         ui.label(format!("This takes about {}.", duration(job.seconds)));
         for t in ["Goggles on, for everyone in the room", "Material lies flat and the laser is focused", "Air can escape, and you stay nearby until it is done"] {
             ui.horizontal(|ui| {
@@ -1337,7 +1490,8 @@ impl App {
 
     fn setup_dialog(&mut self, ui: &mut Ui) {
         title(ui, "Settings");
-        egui::ScrollArea::vertical().max_height(460.0).min_scrolled_height(460.0).show(ui, |ui| {
+        let tall = (ui.ctx().content_rect().height() - 190.0).clamp(120.0, 460.0);
+        egui::ScrollArea::vertical().max_height(tall).min_scrolled_height(tall).show(ui, |ui| {
             ui.strong("Machine");
             row(ui, "Laser power", "Optical power, used to suggest settings", |ui| {
                 ui.add(egui::DragValue::new(&mut self.settings.machine.watts).range(0.5..=200.0).speed(0.5).suffix(" W"))
@@ -1415,6 +1569,10 @@ impl App {
             self.toasts.remove(i);
         }
     }
+}
+
+fn forget_recovery() {
+    let _ = std::fs::remove_file(home().join("recovery.kerfly"));
 }
 
 fn short(n: &str) -> &str {

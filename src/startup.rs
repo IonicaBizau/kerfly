@@ -47,7 +47,7 @@ fn options(way: Way) -> eframe::NativeOptions {
             .with_title("Kerfly")
             .with_app_id("kerfly")
             .with_inner_size([1280.0, 800.0])
-            .with_min_inner_size([980.0, 600.0])
+            .with_min_inner_size([900.0, 480.0])
             .with_drag_and_drop(true)
             .with_icon(Arc::new(icon())),
         renderer: if way == Way::OpenGl { eframe::Renderer::Glow } else { eframe::Renderer::Wgpu },

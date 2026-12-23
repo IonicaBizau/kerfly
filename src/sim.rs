@@ -1,4 +1,5 @@
-//! A practice laser that behaves like a real GRBL board: 128-byte buffer, 15-block planner, real motion times.
+//! A practice laser that behaves like a real GRBL board: 128-byte buffer, 15-block planner, real motion times,
+//! a head that needs time to brake, and an alarm when it is reset while moving.
 use crate::geom::*;
 use crate::grbl::Port;
 use std::collections::VecDeque;
@@ -36,6 +37,9 @@ pub struct SimPort {
     target: [f64; 3],
     wco: [f64; 3],
     hold: bool,
+    brake: Option<Instant>,
+    alarm: bool,
+    over: [i32; 2],
     abs: bool,
     motion: u8,
     feed: f64,
@@ -60,6 +64,9 @@ impl SimPort {
             target: [0.0; 3],
             wco: [0.0; 3],
             hold: false,
+            brake: None,
+            alarm: false,
+            over: [100; 2],
             abs: true,
             motion: 0,
             feed: 0.0,
@@ -128,13 +135,18 @@ impl SimPort {
                     self.say("[VER:1.1h.20190825:PRACTICE]");
                     self.say("[OPT:V,15,128]");
                 }
+                "$X" => self.alarm = false,
                 "$H" => {
+                    self.alarm = false;
                     self.pos = [0.0; 3];
                     self.target = [0.0; 3];
                 }
                 _ => {}
             }
             return "ok".into();
+        }
+        if self.alarm {
+            return "error:9".into();
         }
         let (mut abs, mut feed, mut moved) = (self.abs, self.feed, false);
         let mut ax: [Option<f64>; 3] = [None; 3];
@@ -211,7 +223,11 @@ impl SimPort {
     }
 
     fn status(&mut self) {
-        let st = if self.hold {
+        let st = if self.alarm {
+            "Alarm"
+        } else if self.brake.is_some_and(|t| t > Instant::now()) {
+            "Hold:1"
+        } else if self.hold {
             "Hold:0"
         } else if self.plan.front().is_some_and(|b| b.jog) {
             "Jog"
@@ -221,7 +237,7 @@ impl SimPort {
             "Idle"
         };
         let (q, w) = (self.pos, self.wco);
-        self.say(&format!("<{st}|MPos:{:.3},{:.3},{:.3}|FS:0,0|WCO:{:.3},{:.3},{:.3}>", q[0], q[1], q[2], w[0], w[1], w[2]));
+        self.say(&format!("<{st}|MPos:{:.3},{:.3},{:.3}|FS:0,0|WCO:{:.3},{:.3},{:.3}|Ov:{},100,{}>", q[0], q[1], q[2], w[0], w[1], w[2], self.over[0], self.over[1]));
     }
 }
 
@@ -243,9 +259,22 @@ impl Port for SimPort {
         for &b in data {
             match b {
                 b'?' => self.status(),
-                b'!' => self.hold = !self.plan.is_empty(),
+                b'!' => {
+                    if !self.hold && !self.plan.is_empty() {
+                        self.hold = true;
+                        self.brake = Some(Instant::now() + Duration::from_millis(250));
+                    }
+                }
                 b'~' => self.hold = false,
+                0x90 => self.over[0] = 100,
+                0x91 => self.over[0] = (self.over[0] + 10).min(200),
+                0x92 => self.over[0] = (self.over[0] - 10).max(10),
+                0x99 => self.over[1] = 100,
+                0x9A => self.over[1] = (self.over[1] + 10).min(200),
+                0x9B => self.over[1] = (self.over[1] - 10).max(10),
                 0x18 => {
+                    let moving = !self.plan.is_empty() && (!self.hold || self.brake.is_some_and(|t| t > Instant::now()));
+                    self.brake = None;
                     self.rx.clear();
                     self.plan.clear();
                     self.done = 0.0;
@@ -255,6 +284,10 @@ impl Port for SimPort {
                     self.s = 0.0;
                     self.motion = 0;
                     self.abs = true;
+                    if moving {
+                        self.alarm = true;
+                        self.say("ALARM:3");
+                    }
                     self.say("\r\nGrbl 1.1h ['$' for help]");
                 }
                 0x85 => {

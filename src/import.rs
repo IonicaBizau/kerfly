@@ -9,6 +9,8 @@ pub struct Imported {
     /// Objects positioned with their lower-left corner at 0,0. `step` holds an OpKind order placeholder.
     pub objects: Vec<(OpKind, Object)>,
     pub notes: Vec<String>,
+    /// What was recognised, in one friendly sentence.
+    pub summary: Option<String>,
 }
 
 /// Pictures above this are scaled down; more pixels than the laser can resolve only waste memory.
@@ -65,7 +67,7 @@ pub fn picture(data: &[u8], name: &str) -> Result<Imported, String> {
     let adjust = Adjust { tone: guess_tone(&pic), ..Default::default() };
     let kind = if adjust.tone == Tone::LineArt { OpKind::Engrave } else { OpKind::Photo };
     let o = Object::new(name, 0, Affine::scale(mm, mm), Shape::Picture(Arc::new(pic), adjust));
-    Ok(Imported { objects: vec![(kind, o)], notes: vec![] })
+    Ok(Imported { objects: vec![(kind, o)], notes: vec![], summary: None })
 }
 
 /// Mostly pure black and white means a logo; anything else is treated as a photo.
@@ -157,7 +159,8 @@ fn flatten(data: &usvg::tiny_skia_path::Path, t: Transform, flip_h: f64) -> Vec<
 
 #[derive(Default)]
 struct SvgWalk {
-    subs: [Vec<Sub>; 4], // indexed by OpKind::order
+    fills: Vec<Sub>,
+    lines: Vec<([u8; 3], Sub)>,
     pics: Vec<Object>,
     clipped: bool,
     h: f64,
@@ -170,6 +173,44 @@ fn luminance(paint: &usvg::Paint, opacity: f32) -> f32 {
         _ => 0.4,
     };
     1.0 - (1.0 - v) * opacity
+}
+
+fn rgb(paint: &usvg::Paint) -> [u8; 3] {
+    match paint {
+        usvg::Paint::Color(c) => [c.red, c.green, c.blue],
+        _ => [100; 3],
+    }
+}
+
+fn color_name([r, g, b]: [u8; 3]) -> &'static str {
+    let (r, g, b) = (r as f32, g as f32, b as f32);
+    let (hi, lo) = (r.max(g).max(b), r.min(g).min(b));
+    let d = hi - lo;
+    if d < 40.0 || d < hi * 0.25 {
+        return if hi < 70.0 { "black" } else { "grey" };
+    }
+    let hue = 60.0 * if hi == r { ((g - b) / d).rem_euclid(6.0) } else if hi == g { (b - r) / d + 2.0 } else { (r - g) / d + 4.0 };
+    match hue as u32 {
+        0..=17 | 340.. => "red",
+        18..=45 => "orange",
+        46..=69 => "yellow",
+        70..=165 => "green",
+        166..=195 => "cyan",
+        196..=260 => "blue",
+        261..=290 => "purple",
+        _ => "pink",
+    }
+}
+
+/// The usual colour language of laser files: red cuts; green, cyan and blue mark. Other colours cut only when the
+/// file has no red lines; next to red they mean something gentler, and a light mark is the safe guess.
+fn line_kind(color: &str, has_red: bool) -> OpKind {
+    match color {
+        "red" => OpKind::Cut,
+        "green" | "cyan" | "blue" => OpKind::Score,
+        _ if has_red => OpKind::Score,
+        _ => OpKind::Cut,
+    }
 }
 
 fn walk(g: &usvg::Group, w: &mut SvgWalk) {
@@ -185,7 +226,7 @@ fn walk(g: &usvg::Group, w: &mut SvgWalk) {
                 }
                 if let Some(f) = q.fill() {
                     let erase = luminance(f.paint(), f.opacity().get()) > 0.97;
-                    let list = &mut w.subs[OpKind::Engrave.order() as usize];
+                    let list = &mut w.fills;
                     let sub = Sub { paths: paths.clone(), even_odd: f.rule() == usvg::FillRule::EvenOdd, erase, ink: None };
                     // White paint only matters when it covers something.
                     if !erase || list.iter().any(|s| s.bbox().intersects(&sub.bbox())) {
@@ -198,18 +239,19 @@ fn walk(g: &usvg::Group, w: &mut SvgWalk) {
                     }
                     let scale = (t.sx * t.sy - t.kx * t.ky).abs().sqrt();
                     let width = s.width().get() as f64 * scale as f64 * MM_PER_PX;
-                    let ink = (width >= 0.3)
+                    let color = rgb(s.paint());
+                    let same = q.fill().is_some_and(|f| rgb(f.paint()) == color);
+                    let ink = (width >= 0.3 || same)
                         .then(|| q.data().stroke(&s.to_tiny_skia(), 2.0))
                         .flatten()
                         .map(|o| flatten(&o, t, w.h));
-                    let kind = match (q.fill().is_some(), s.paint()) {
-                        // An outline around a filled shape is part of the artwork.
-                        (true, _) if ink.is_some() => OpKind::Engrave,
-                        // Blue and green lines are a common convention for "mark, do not cut".
-                        (_, usvg::Paint::Color(c)) if c.red < 100 && (c.blue > 150 || c.green > 150) => OpKind::Score,
-                        _ => OpKind::Cut,
-                    };
-                    w.subs[kind.order() as usize].push(Sub { paths, even_odd: false, erase: false, ink });
+                    let sub = Sub { paths, even_odd: false, erase: false, ink };
+                    // An outline in the colour of its shape, or a thick one that is not red, is part of the artwork.
+                    if same || (q.fill().is_some() && sub.ink.is_some() && color_name(color) != "red") {
+                        w.fills.push(sub);
+                    } else {
+                        w.lines.push((color, sub));
+                    }
                 }
             }
             usvg::Node::Path(_) => {}
@@ -251,23 +293,70 @@ fn default_font_cached() -> String {
 
 pub fn svg(data: &[u8], name: &str, dir: Option<&std::path::Path>) -> Result<Imported, String> {
     let w = parse_svg(data, dir)?;
-    let mut notes = vec![];
+    let mut notes: Vec<String> = vec![];
+    let head = String::from_utf8_lossy(&data[..data.len().min(4000)]).into_owned();
+    let boxes = head.to_lowercase().contains("boxes.py");
+    let mut lines = w.lines;
+    if boxes && lines.iter().any(|l| color_name(l.0) == "red") {
+        lines.retain(|l| color_name(l.0) != "red");
+        notes.push("Red marks are only notes in Boxes.py files, so they were left out.".into());
+    }
     if w.clipped {
         notes.push("This drawing uses clipping or masks, which are ignored. Check the preview before burning.".into());
     }
     let mut objects: Vec<(OpKind, Object)> = w.pics.into_iter().map(|o| (OpKind::Photo, o)).collect();
-    for kind in [OpKind::Engrave, OpKind::Score, OpKind::Cut] {
-        let mut subs = w.subs[kind.order() as usize].clone();
-        if subs.is_empty() {
-            continue;
-        }
-        if !kind.is_raster() {
-            subs = merge_lines(subs);
-        }
-        let label = if kind == OpKind::Engrave { name.to_string() } else { format!("{name} ({})", kind.label().to_lowercase()) };
-        objects.push((kind, Object::new(label, 0, Affine::IDENTITY, Shape::Vector(Arc::new(subs)))));
+    let mut said: Vec<String> = vec![];
+    if !w.fills.is_empty() {
+        objects.push((OpKind::Engrave, Object::new(name, 0, Affine::IDENTITY, Shape::Vector(Arc::new(w.fills)))));
+        said.push("filled shapes are engraved".into());
     }
-    finish(objects, notes)
+    line_objects(lines, name, boxes, &mut objects, &mut said);
+    let mut r = finish(objects, notes)?;
+    if illustrator_points(&head) {
+        r.objects.iter_mut().for_each(|o| o.1.xf = o.1.xf.then(Affine::scale(96.0 / 72.0, 96.0 / 72.0)));
+        r.notes.push("This file comes from Illustrator and names no unit, so it was read as 72 points per inch. Check the size.".into());
+    }
+    r.summary = sentence(said);
+    Ok(r)
+}
+
+/// One object per line colour, so a wrong guess is corrected with one click.
+fn line_objects(lines: Vec<([u8; 3], Sub)>, name: &str, boxes: bool, objects: &mut Vec<(OpKind, Object)>, said: &mut Vec<String>) {
+    let mut groups: Vec<(&str, Vec<Sub>)> = vec![];
+    for (c, sub) in lines {
+        let c = color_name(c);
+        match groups.iter_mut().find(|g| g.0 == c) {
+            Some(g) => g.1.push(sub),
+            None => groups.push((c, vec![sub])),
+        }
+    }
+    let has_red = groups.iter().any(|g| g.0 == "red");
+    // Boxes.py has its own code: black and blue are the outer and inner cuts.
+    let kind = |c: &str| if boxes && c == "blue" { OpKind::Cut } else { line_kind(c, has_red) };
+    groups.sort_by_key(|g| kind(g.0).order());
+    for (c, subs) in groups {
+        objects.push((kind(c), Object::new(format!("{name} ({c} lines)"), 0, Affine::IDENTITY, Shape::Vector(Arc::new(merge_lines(subs))))));
+        said.push(format!("{c} lines are {}", if kind(c) == OpKind::Cut { "cut" } else { "drawn lightly" }));
+    }
+}
+
+fn sentence(said: Vec<String>) -> Option<String> {
+    let mut t = said.join(", ");
+    t.get_mut(..1)?.make_ascii_uppercase();
+    Some(t)
+}
+
+/// Illustrator counts 72 points to the inch, and leaves the unit out. Everyone else means 96.
+fn illustrator_points(head: &str) -> bool {
+    let Some(i) = head.find("<svg") else { return false };
+    let tag = &head[i..head[i..].find('>').map_or(head.len(), |e| i + e)];
+    let physical = [" width=\"", " width='"].iter().any(|k| {
+        tag.find(k).is_some_and(|i| {
+            let v: String = tag[i + k.len()..].chars().take_while(|c| *c != '"' && *c != '\'').collect();
+            ["mm", "cm", "in", "pt", "pc"].iter().any(|u| v.trim().ends_with(u))
+        })
+    });
+    head.contains("Adobe Illustrator") && !physical
 }
 
 /// Stitch loose segments across a line drawing so boxes become closed shapes.
@@ -306,7 +395,7 @@ fn finish(mut objects: Vec<(OpKind, Object)>, notes: Vec<String>) -> Result<Impo
     for (_, o) in &mut objects {
         o.xf = o.xf.then(Affine::translate(-b.min.x, -b.min.y));
     }
-    Ok(Imported { objects, notes })
+    Ok(Imported { objects, notes, summary: None })
 }
 
 /// Turn text into outlines. Baseline of the first line sits at y = 0.
@@ -328,7 +417,7 @@ pub fn text(t: &TextSpec) -> Vec<Sub> {
         if t.bold { "bold" } else { "normal" },
         if t.italic { "italic" } else { "normal" }
     );
-    parse_svg(doc.as_bytes(), None).map(|w| w.subs.into_iter().flatten().collect()).unwrap_or_default()
+    parse_svg(doc.as_bytes(), None).map(|w| w.fills).unwrap_or_default()
 }
 
 // ---------------------------------------------------------------- DXF
@@ -358,6 +447,8 @@ pub fn dxf(src: &str, name: &str) -> Result<Imported, String> {
     // Split into entities, tracking whether we are inside BLOCKS or ENTITIES.
     let mut blocks: std::collections::HashMap<&str, (P, Vec<Vec<(i32, &str)>>)> = Default::default();
     let mut ents: Vec<Vec<(i32, &str)>> = vec![];
+    // Layer name -> colour, or None when the layer is switched off or frozen.
+    let mut layers: Layers = Default::default();
     let (mut section, mut block): (&str, Option<&str>) = ("", None);
     let mut i = 0;
     while i < tags.len() {
@@ -376,6 +467,11 @@ pub fn dxf(src: &str, name: &str) -> Result<Imported, String> {
                 block = Some(n);
             }
             "ENDBLK" => block = None,
+            "LAYER" if section == "TABLES" => {
+                let c = num(e, 62) as i32;
+                let off = c < 0 || num(e, 70) as i32 & 1 == 1;
+                layers.insert(e.iter().find(|t| t.0 == 2).map_or("", |t| t.1), (!off).then(|| own_color(e).unwrap_or([0; 3])));
+            }
             _ if section == "BLOCKS" => {
                 if let Some(b) = block.and_then(|b| blocks.get_mut(b)) {
                     b.1.push(e.to_vec());
@@ -387,20 +483,54 @@ pub fn dxf(src: &str, name: &str) -> Result<Imported, String> {
         i = end;
     }
     let (mut paths, mut skipped) = (vec![], std::collections::BTreeMap::<String, usize>::new());
-    entities(&ents, &blocks, Affine::scale(unit, unit), 0, &mut paths, &mut skipped);
+    entities(&ents, (&blocks, &layers), Affine::scale(unit, unit), (0, [0; 3]), &mut paths, &mut skipped);
     let mut notes = vec![];
     if !skipped.is_empty() {
         let l: Vec<String> = skipped.iter().map(|(k, n)| format!("{n} {}", k.to_lowercase())).collect();
         notes.push(format!("Some parts of this DXF are not supported and were left out: {}.", l.join(", ")));
     }
-    let subs = group_nested(join_paths(paths, 0.02));
-    if subs.is_empty() {
+    if paths.is_empty() {
         return Err("No lines or shapes were found in this DXF.".into());
     }
-    finish(vec![(OpKind::Cut, Object::new(name, 0, Affine::IDENTITY, Shape::Vector(Arc::new(subs))))], notes)
+    let (mut objects, mut said) = (vec![], vec![]);
+    let lines = paths.into_iter().map(|(c, q)| (c, Sub { paths: vec![q], ..Default::default() })).collect();
+    line_objects(lines, name, false, &mut objects, &mut said);
+    let mut r = finish(objects, notes)?;
+    r.summary = sentence(said);
+    Ok(r)
 }
 
 type Ent<'a> = Vec<(i32, &'a str)>;
+type Blocks<'a> = std::collections::HashMap<&'a str, (P, Vec<Ent<'a>>)>;
+type Layers<'a> = std::collections::HashMap<&'a str, Option<[u8; 3]>>;
+
+/// The colour stored with an entity or layer; None for "by layer" and "by block".
+fn own_color(e: &[(i32, &str)]) -> Option<[u8; 3]> {
+    if let Some(v) = e.iter().find(|t| t.0 == 420).and_then(|t| t.1.parse::<u32>().ok()) {
+        return Some([(v >> 16) as u8, (v >> 8) as u8, v as u8]);
+    }
+    let n = e.iter().find(|t| t.0 == 62)?.1.parse::<i32>().ok()?.unsigned_abs();
+    Some(match n {
+        0 | 256.. => return None,
+        1 => [255, 0, 0],
+        2 => [255, 255, 0],
+        3 => [0, 255, 0],
+        4 => [0, 255, 255],
+        5 => [0, 0, 255],
+        6 => [255, 0, 255],
+        7 => [0; 3], // white on a dark screen, black on paper
+        8 | 9 | 250..=255 => [128; 3],
+        // The rest is a colour wheel in steps of 15 degrees.
+        _ => {
+            let h = (n / 10 - 1) as f32 * 15.0 / 60.0;
+            let f = |k: f32| {
+                let k = (k + h) % 6.0;
+                ((1.0 - (k.min(4.0 - k)).clamp(0.0, 1.0)) * 255.0) as u8
+            };
+            [f(5.0), f(3.0), f(1.0)]
+        }
+    })
+}
 
 fn num(e: &[(i32, &str)], code: i32) -> f64 {
     e.iter().find(|t| t.0 == code).and_then(|t| t.1.parse::<f64>().ok()).filter(|v| v.is_finite()).unwrap_or(0.0)
@@ -408,10 +538,10 @@ fn num(e: &[(i32, &str)], code: i32) -> f64 {
 
 fn entities<'a>(
     ents: &[Ent<'a>],
-    blocks: &std::collections::HashMap<&'a str, (P, Vec<Ent<'a>>)>,
+    (blocks, layers): (&Blocks<'a>, &Layers<'a>),
     t: Affine,
-    depth: usize,
-    out: &mut Vec<Path>,
+    (depth, inherited): (usize, [u8; 3]),
+    out: &mut Vec<([u8; 3], Path)>,
     skipped: &mut std::collections::BTreeMap<String, usize>,
 ) {
     use std::f64::consts::{PI, TAU};
@@ -421,9 +551,18 @@ fn entities<'a>(
     while i < ents.len() {
         let e = &ents[i];
         i += 1;
-        // Objects drawn "from below" are mirrored in X.
-        let t = if num(e, 230) < 0.0 { Affine::scale(-1.0, 1.0).then(t) } else { t };
-        let mut push = |pts: Vec<P>, closed: bool| out.push(Path::new(pts.iter().map(|q| t.apply(*q)).collect(), closed));
+        let layer = layers.get(e.iter().find(|t| t.0 == 8).map_or("0", |t| t.1)).copied();
+        // Paper space holds title blocks; hidden layers are hidden for a reason.
+        if num(e, 67) == 1.0 || layer == Some(None) {
+            continue;
+        }
+        let by_block = e.iter().any(|t| t.0 == 62 && t.1 == "0");
+        let color = own_color(e).unwrap_or(if by_block { inherited } else { layer.flatten().unwrap_or(inherited) });
+        // Objects drawn "from below" are mirrored in X. Lines, ellipses and splines are always in world coordinates.
+        let below = num(e, 230) < 0.0;
+        let own_axes = matches!(e[0].1, "ARC" | "CIRCLE" | "LWPOLYLINE" | "POLYLINE" | "INSERT");
+        let t = if below && own_axes { Affine::scale(-1.0, 1.0).then(t) } else { t };
+        let mut push = |pts: Vec<P>, closed: bool| out.push((color, Path::new(pts.iter().map(|q| t.apply(*q)).collect(), closed)));
         let c = p(num(e, 10), num(e, 20));
         match e[0].1 {
             "LINE" => push(vec![c, p(num(e, 11), num(e, 21))], false),
@@ -439,7 +578,7 @@ fn entities<'a>(
                 push(arc_pts(c, num(e, 40), a0, a1 - a0, scale), false)
             }
             "ELLIPSE" => {
-                let (m, k) = (p(num(e, 11), num(e, 21)), num(e, 40));
+                let (m, k) = (p(num(e, 11), num(e, 21)), if below { -num(e, 40) } else { num(e, 40) });
                 let (a0, mut a1) = (num(e, 41), num(e, 42));
                 if a1 <= a0 {
                     a1 += TAU;
@@ -499,7 +638,7 @@ fn entities<'a>(
                         .then(Affine::rotate(num(e, 50) * PI / 180.0))
                         .then(Affine::translate(c.x, c.y))
                         .then(t);
-                    entities(sub, blocks, bt, depth + 1, out, skipped);
+                    entities(sub, (blocks, layers), bt, (depth + 1, color), out, skipped);
                 }
             }
             "VERTEX" | "SEQEND" | "VIEWPORT" | "ATTRIB" | "ATTDEF" | "POINT" => {}
@@ -550,7 +689,7 @@ fn nurbs(deg: usize, knots: &[f64], ctrl: &[P], w: &[f64], scale: f64) -> Option
     }
     let (t0, t1) = (knots[deg], knots[n]);
     let len: f64 = ctrl.windows(2).map(|q| q[0].dist(q[1])).sum::<f64>() * scale;
-    let steps = ((len / 0.1) as usize).clamp(n * 8, 20_000);
+    let steps = ((len / 0.1) as usize).clamp(n * 8, 20_000.max(n * 8));
     let mut out = Vec::with_capacity(steps + 1);
     for i in 0..=steps {
         let t = t0 + (t1 - t0) * i as f64 / steps as f64;
@@ -596,6 +735,72 @@ mod tests {
         assert!(!e[0].erase && e[1].erase);
         let b = r.objects[1].1.bbox();
         assert!((b.w() - 40.0).abs() < 0.01 && (b.h() - 30.0).abs() < 0.01, "{b:?}");
+    }
+
+    #[test]
+    fn line_colours_choose_between_cutting_and_marking() {
+        let kinds = |colors: &[&str]| -> Vec<(String, OpKind)> {
+            let rows: String = colors.iter().enumerate().map(|(i, c)| format!(r#"<path d="M0 {i} H9" fill="none" stroke="{c}" stroke-width=".1"/>"#)).collect();
+            let s = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="10mm" height="10mm" viewBox="0 0 10 10">{rows}</svg>"#);
+            svg(s.as_bytes(), "t", None).unwrap().objects.into_iter().map(|(k, o)| (o.name, k)).collect()
+        };
+        let want = |v: &[(&str, OpKind)]| v.iter().map(|(n, k)| (format!("t ({n} lines)"), *k)).collect::<Vec<_>>();
+        assert_eq!(kinds(&["black"]), want(&[("black", OpKind::Cut)]));
+        assert_eq!(kinds(&["#ff0000", "black", "#e02020"]), want(&[("black", OpKind::Score), ("red", OpKind::Cut)]));
+        assert_eq!(kinds(&["#0000ff", "#000080", "lime", "black"]), want(&[("blue", OpKind::Score), ("green", OpKind::Score), ("black", OpKind::Cut)]));
+    }
+
+    #[test]
+    fn outline_in_the_colour_of_its_shape_is_not_cut() {
+        let s = br##"<svg xmlns="http://www.w3.org/2000/svg" width="10mm" height="10mm" viewBox="0 0 10 10">
+            <rect x="1" y="1" width="5" height="5" fill="#000" stroke="#000" stroke-width=".1"/></svg>"##;
+        let r = svg(s, "t", None).unwrap();
+        assert_eq!(r.objects.iter().map(|o| o.0).collect::<Vec<_>>(), [OpKind::Engrave]);
+    }
+
+    #[test]
+    fn piggy_bank_sheet_engraves_black_and_cuts_red() {
+        let r = svg(include_bytes!("../piggy-bank-sheet-1-of-1-laser.svg"), "Piggy bank", None).unwrap();
+        assert_eq!(r.objects.iter().map(|o| o.0).collect::<Vec<_>>(), [OpKind::Engrave, OpKind::Cut]);
+        assert_eq!(r.summary.as_deref(), Some("Filled shapes are engraved, red lines are cut"));
+        let cut = r.objects[1].1.shape.subs().unwrap();
+        assert_eq!(cut.iter().map(|s| s.paths.len()).sum::<usize>(), 8, "six panels, a release hole and a coin slot");
+        assert!(cut.iter().flat_map(|s| &s.paths).all(|q| q.closed));
+        let b = r.objects.iter().fold(BBox::EMPTY, |b, o| b.union(&o.1.bbox()));
+        assert!(b.w() < 300.0 && b.w() > 270.0 && b.h() < 300.0 && b.h() > 270.0, "real size kept: {b:?}");
+    }
+
+    #[test]
+    fn boxes_py_blue_holes_are_cut_and_red_notes_left_out() {
+        let s = br##"<svg xmlns="http://www.w3.org/2000/svg" width="10mm" height="10mm" viewBox="0 0 10 10"><!-- Created with Boxes.py -->
+            <path d="M0 0H9V9H0Z" fill="none" stroke="rgb(0,0,0)" stroke-width=".1"/><path d="M2 2H4V4H2Z" fill="none" stroke="rgb(0,0,255)" stroke-width=".1"/>
+            <path d="M0 5H9" fill="none" stroke="rgb(255,0,0)" stroke-width=".1"/><path d="M0 6H9" fill="none" stroke="rgb(0,255,0)" stroke-width=".1"/></svg>"##;
+        let r = svg(s, "t", None).unwrap();
+        let k: Vec<(&str, OpKind)> = r.objects.iter().map(|o| (o.1.name.as_str(), o.0)).collect();
+        assert_eq!(k, [("t (green lines)", OpKind::Score), ("t (black lines)", OpKind::Cut), ("t (blue lines)", OpKind::Cut)]);
+    }
+
+    #[test]
+    fn illustrator_files_without_a_unit_keep_their_size() {
+        let s = |w: &str| format!(r#"<!-- Generator: Adobe Illustrator 27.0 --><svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{w}" viewBox="0 0 72 72"><path d="M0 0H72V72H0Z" fill="none" stroke="red" stroke-width=".1"/></svg>"#);
+        for w in ["72px", "72", "25.4mm", "1in"] {
+            let b = svg(s(w).as_bytes(), "t", None).unwrap().objects[0].1.bbox();
+            assert!((b.w() - 25.4).abs() < 0.01, "{w}: {b:?}");
+        }
+    }
+
+    #[test]
+    fn dxf_colours_and_layers_are_respected() {
+        let line = |layer: &str, extra: &str, y: i32| format!("0\nLINE\n8\n{layer}\n{extra}10\n0\n20\n{y}\n11\n10\n21\n{y}\n");
+        let layer = |n: &str, c: i32| format!("0\nLAYER\n2\n{n}\n70\n0\n62\n{c}\n");
+        let d = format!(
+            "0\nSECTION\n2\nTABLES\n{}{}{}0\nENDSEC\n0\nSECTION\n2\nENTITIES\n{}{}{}{}{}0\nENDSEC\n0\nEOF\n",
+            layer("CUT", 1), layer("MARK", 5), layer("HIDDEN", -3),
+            line("CUT", "", 0), line("MARK", "", 1), line("HIDDEN", "", 2), line("CUT", "62\n170\n", 3), line("MARK", "67\n1\n", 4)
+        );
+        let r = dxf(&d, "t").unwrap();
+        let k: Vec<(&str, OpKind, usize)> = r.objects.iter().map(|o| (o.1.name.as_str(), o.0, o.1.shape.subs().unwrap().len())).collect();
+        assert_eq!(k, [("t (blue lines)", OpKind::Score, 2), ("t (red lines)", OpKind::Cut, 1)]);
     }
 
     #[test]

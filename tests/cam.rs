@@ -137,3 +137,27 @@ fn big_photo_is_fast_to_prepare() {
     let j = build(&q, &Machine::default());
     eprintln!("400x400 mm photo: {} moves in {:?}, burn time {:.0} min", j.moves.len(), t.elapsed(), j.seconds / 60.0);
 }
+
+#[test]
+fn sweep_correction_stays_on_the_bed() {
+    let q = project(vec![vector(vec![Path::rect(0., 0., 400., 5.)], 1)]);
+    let m = Machine { scan_offset: vec![(4000.0, -0.2)], ..Default::default() };
+    let j = build(&q, &m);
+    assert!(j.moves.iter().all(|m| m.x >= 0.0 && m.x <= 400.0));
+}
+
+#[test]
+fn continuing_finds_the_right_depth_again() {
+    let mut q = project(vec![vector(vec![Path::rect(10., 10., 50., 50.)], 4)]);
+    let st = q.steps.iter_mut().find(|s| s.kind == OpKind::Cut).unwrap();
+    (st.passes, st.z_step) = (3, 1.0);
+    let m = Machine { has_z: true, ..Default::default() };
+    let j = build(&q, &m);
+    let zs: Vec<usize> = j.events.iter().filter(|e| matches!(e.1, Event::Z(_))).map(|e| e.0).collect();
+    // Inside the second pass the head must be 1 mm below the start, however often the job was continued.
+    let mut g = j.gcode(&m, p(0., 0.), zs[0] + 1);
+    g.z0 = Some(5.0);
+    let g: Vec<String> = g.collect();
+    assert!(g.iter().any(|l| l == "S0G0Z4"), "{g:?}");
+    assert_eq!(g.iter().filter(|l| l.contains("G91")).count(), 2);
+}

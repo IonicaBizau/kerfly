@@ -35,6 +35,8 @@ pub enum Cmd {
     Pause,
     Resume,
     Stop,
+    /// GRBL real-time override byte: speed or power up, down or back to normal during a burn.
+    Adjust(u8),
 }
 
 pub struct Start {
@@ -45,6 +47,8 @@ pub struct Start {
     pub label: String,
     /// Position (machine work coordinates) to return to afterwards.
     pub park: Option<P>,
+    /// Height of the head when the job was first started, to find the right depth again when continuing.
+    pub z0: Option<f64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -111,6 +115,16 @@ pub struct Shared {
     pub version: String,
     pub progress: Option<Progress>,
     pub pointer: bool,
+    /// Still slowing down after a pause; a reset now would lose steps.
+    pub braking: bool,
+    /// The controller may no longer know where the head really is.
+    pub unsure: bool,
+    /// Homed since connecting.
+    pub homed: bool,
+    /// Moves the controller plans ahead.
+    pub planner: usize,
+    /// Speed and power overrides in percent; 0 while unknown.
+    pub over: [u16; 2],
     pub log: VecDeque<String>,
     /// Friendly messages for the user, drained by the UI.
     pub notices: VecDeque<String>,
@@ -185,6 +199,8 @@ pub trait Port: Send {
     /// Bytes available now, or 0 after a short wait.
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize>;
     fn write_all(&mut self, data: &[u8]) -> io::Result<()>;
+    /// Some boards with native USB stay silent until the computer says it is listening.
+    fn wake(&mut self) {}
 }
 
 struct SerialLink(Box<dyn serialport::SerialPort>);
@@ -201,8 +217,24 @@ impl Port for SerialLink {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         quiet(self.0.read(buf))
     }
-    fn write_all(&mut self, data: &[u8]) -> io::Result<()> {
-        self.0.write_all(data)
+    fn write_all(&mut self, mut data: &[u8]) -> io::Result<()> {
+        // The short timeout that keeps reading responsive also applies to writing, where a full driver buffer
+        // is normal: only give up when nothing moves for a good while.
+        let mut moved = Instant::now();
+        while !data.is_empty() {
+            match quiet(self.0.write(&data[..data.len().min(64)]))? {
+                0 if moved.elapsed() > Duration::from_secs(2) => return Err(io::ErrorKind::TimedOut.into()),
+                0 => std::thread::sleep(Duration::from_millis(1)),
+                n => {
+                    data = &data[n..];
+                    moved = Instant::now();
+                }
+            }
+        }
+        Ok(())
+    }
+    fn wake(&mut self) {
+        let _ = self.0.write_data_terminal_ready(true);
     }
 }
 impl Port for NetLink {
@@ -260,6 +292,8 @@ struct Link {
     pointer_since: Option<Instant>,
     welcomed: bool,
     statuses: u64,
+    /// Reports in a row saying "nothing to do" while replies are still missing.
+    stuck: u32,
     /// Set by the reader when a running job must end.
     abort: Option<String>,
 }
@@ -337,13 +371,16 @@ impl Worker {
                         s.settings.clear();
                         s.alarm = None;
                         s.pointer = false;
+                        s.homed = false;
+                        s.planner = 15;
                         if !s.busy() && s.progress.as_ref().is_some_and(|q| q.phase == Phase::Done) {
                             s.progress = None;
                         }
                     }
                     self.set_conn(Conn::On(name));
                     let l = self.link.as_mut().unwrap();
-                    l.manual.extend(["$I", "$$"].map(String::from));
+                    // M5: after a crash or a pulled cable the beam may still be on.
+                    l.manual.extend(["$I", "$$", "M5"].map(String::from));
                     return;
                 }
                 Err(e) => why = e,
@@ -367,17 +404,32 @@ impl Worker {
             pointer_since: None,
             welcomed: false,
             statuses: 0,
+            stuck: 0,
             abort: None,
         };
         let mut buf = [0u8; 256];
         let mut text = String::new();
         let mut asked = now;
         // Opening the port restarts many boards, which then need a second or two to boot.
-        while now.elapsed() < Duration::from_millis(4000) {
+        let mut woken = None;
+        while now.elapsed() < Duration::from_millis(4000) || woken.is_some_and(|t: Instant| t.elapsed() < Duration::from_millis(3500)) {
+            if text.is_empty() && woken.is_none() && now.elapsed() > Duration::from_millis(2500) {
+                l.port.wake();
+                woken = Some(Instant::now());
+            }
             let n = l.port.read(&mut buf).map_err(|e| port_error(&e.to_string()))?;
             text.push_str(&String::from_utf8_lossy(&buf[..n]));
             let low = text.to_lowercase();
             if low.contains("grbl") && text.ends_with('\n') || (text.contains('<') && text.contains('>') && text.contains("Pos:")) {
+                // Swallow late replies to the questions above, or they would be counted for the first real command.
+                let mut quiet_since = Instant::now();
+                let t = Instant::now();
+                while quiet_since.elapsed() < Duration::from_millis(100) && t.elapsed() < Duration::from_millis(800) {
+                    if l.port.read(&mut buf).map_err(|e| port_error(&e.to_string()))? > 0 {
+                        quiet_since = Instant::now();
+                    }
+                }
+                l.last_heard = Instant::now();
                 return Ok(l);
             }
             if asked.elapsed() > Duration::from_millis(700) {
@@ -401,8 +453,12 @@ impl Worker {
     }
 
     fn lost(&mut self, why: &str) {
-        self.link = None;
+        // The controller may still be listening even if it cannot be heard: switch the beam off.
+        if let Some(mut l) = self.link.take() {
+            let _ = l.port.write_all(&[RESET]);
+        }
         let mut s = lock(&self.shared);
+        s.unsure |= s.busy();
         s.state = State::Unknown;
         s.pointer = false;
         fail(&mut s, why);
@@ -452,7 +508,7 @@ impl Worker {
             Cmd::Stop => self.halt(),
             Cmd::Pause => self.real_time(b"!"),
             Cmd::Resume => self.real_time(b"~"),
-            Cmd::Connect(..) | Cmd::Start(_) => {}
+            Cmd::Connect(..) | Cmd::Start(_) | Cmd::Adjust(_) => {}
         }
     }
 
@@ -462,10 +518,26 @@ impl Worker {
         if safe_hold {
             // Brake first, then reset: the beam goes off at once and the position stays known.
             self.real_time(b"!");
+            // A heavy, slow machine needs a while to stop. Resetting before it stands still would lose the position.
+            let limit = {
+                let s = lock(&self.shared);
+                let get = |k: u32, d: f64| s.settings.get(&k).copied().filter(|v| *v > 0.0).unwrap_or(d);
+                let t = (get(110, 6000.0) / 60.0 / get(120, 200.0)).max(get(111, 6000.0) / 60.0 / get(121, 200.0));
+                Duration::from_secs_f64((t * 1.5 + 0.6).clamp(0.8, 6.0))
+            };
             let t = Instant::now();
-            while t.elapsed() < Duration::from_millis(700) && self.link.is_some() {
+            // The first report may have been on its way already when the brake was pressed.
+            let seen = self.link.as_ref().map_or(0, |l| l.statuses) + 2;
+            let mut asked: Option<Instant> = None;
+            while t.elapsed() < limit && self.link.is_some() {
+                if asked.is_none_or(|a| a.elapsed() > Duration::from_millis(40)) {
+                    asked = Some(Instant::now());
+                    self.real_time(b"?");
+                }
                 self.pump(None);
-                if matches!(lock(&self.shared).state, State::Hold | State::Idle | State::Alarm) && t.elapsed() > Duration::from_millis(120) {
+                let s = lock(&self.shared);
+                let still = matches!(s.state, State::Idle | State::Alarm) || (s.state == State::Hold && !s.braking);
+                if still && self.link.as_ref().is_some_and(|l| l.statuses >= seen) {
                     break;
                 }
             }
@@ -482,7 +554,9 @@ impl Worker {
         while t.elapsed() < Duration::from_millis(2500) && self.link.as_ref().is_some_and(|l| !l.welcomed) {
             self.pump(None);
         }
-        if let Some(l) = &mut self.link {
+        // Unlock only when the position is still good. Otherwise that is for the user to decide.
+        let unsure = lock(&self.shared).unsure;
+        if let (Some(l), false) = (&mut self.link, unsure) {
             l.manual.push_back("$X".into());
         }
     }
@@ -504,12 +578,20 @@ impl Worker {
                 shift: st.shift,
             });
             s.pointer = false;
+            if st.from == 0 {
+                s.unsure = false;
+            }
+        }
+        self.real_time(&[0x90, 0x99]); // speed and power back to 100 %
+        if self.link.is_none() {
+            return;
         }
         let _awake = crate::power::StayAwake::new();
         let l = self.link.as_mut().unwrap();
         l.pointer_since = None;
         l.abort = None;
         let mut code = st.job.gcode(&st.machine, st.shift, st.from);
+        code.z0 = st.z0;
         let mut tail: VecDeque<String> = st.park.iter().map(|q| format!("G0X{:.3}Y{:.3}", q.x, q.y)).collect();
         let mut next: Option<(String, usize)> = None;
         let mut settled: Option<u64> = None;
@@ -539,6 +621,7 @@ impl Worker {
                         self.command(Cmd::Disconnect);
                         return;
                     }
+                    Ok(Cmd::Adjust(b)) => self.real_time(&[b]),
                     Ok(_) => {} // jogging etc. is ignored while burning
                     Err(TryRecvError::Empty) => break,
                 }
@@ -568,6 +651,15 @@ impl Worker {
                 return;
             }
             let l = self.link.as_mut().unwrap();
+            if l.stuck >= 8 {
+                l.stuck = 0;
+                if next.is_none() {
+                    l.flight.clear(); // everything was carried out, only a reply got lost
+                } else {
+                    l.abort = Some("Part of the data got lost on the way to the laser. A shorter USB cable, away from the laser's power cable, usually helps.".into());
+                    continue;
+                }
+            }
             if next.is_none() && l.flight.is_empty() && l.manual.is_empty() {
                 // Everything is accepted; wait for fresh reports saying the head has really stopped.
                 let since = *settled.get_or_insert(l.statuses);
@@ -640,10 +732,16 @@ impl Worker {
             s.pointer = false;
             s.notices.push_back("The pointer was switched off automatically.".into());
         }
+        if source.is_none() && l.stuck >= 8 {
+            l.stuck = 0;
+            l.flight.clear();
+        }
         let mut batch: Vec<u8> = vec![];
+        // Settings go one at a time: while a board writes its memory it can miss incoming bytes.
+        let mut wait = l.flight.back().is_some_and(|f| solo(&f.2));
         let mut used: usize = l.flight.iter().map(|q| q.0).sum();
         while let Some(m) = l.manual.front() {
-            if used + m.len() + 1 > l.room && used > 0 {
+            if wait || (solo(m) && !l.flight.is_empty()) || (used + m.len() + 1 > l.room && used > 0) {
                 break;
             }
             let m = l.manual.pop_front().unwrap();
@@ -651,10 +749,11 @@ impl Worker {
             used += m.len() + 1;
             batch.extend_from_slice(m.as_bytes());
             batch.push(b'\n');
+            wait = solo(&m);
             l.flight.push_back((m.len() + 1, usize::MAX, m));
         }
         if let Some((feed, back)) = source {
-            while l.manual.is_empty() && l.abort.is_none() {
+            while l.manual.is_empty() && l.abort.is_none() && !wait {
                 let Some((g, i)) = feed() else { break };
                 if g.starts_with(';') {
                     continue;
@@ -679,6 +778,10 @@ impl Worker {
     }
 }
 
+fn solo(line: &str) -> bool {
+    line.starts_with('$') && !line.starts_with("$J")
+}
+
 fn log(s: &mut Shared, t: String) {
     s.log.push_back(t);
     if s.log.len() > 400 {
@@ -692,12 +795,15 @@ fn handle_line(l: &mut Link, s: &mut Shared, line: &str, in_job: bool) {
         return parse_status(l, s, line);
     }
     if line == "ok" {
+        l.stuck = 0;
         if let Some((_, i, text)) = l.flight.pop_front() {
             if text == "$$" {
                 s.settings_rev += 1;
             }
             if text == "$H" {
                 l.homing = false;
+                s.homed = true;
+                s.unsure = false;
             }
             if text == "$X" || text == "$H" {
                 s.alarm = None;
@@ -711,6 +817,7 @@ fn handle_line(l: &mut Link, s: &mut Shared, line: &str, in_job: bool) {
         return;
     }
     if let Some(code) = line.strip_prefix("error:") {
+        l.stuck = 0;
         let (_, i, text) = l.flight.pop_front().unwrap_or_default();
         l.homing = false;
         let msg = error_text(code.trim());
@@ -718,7 +825,7 @@ fn handle_line(l: &mut Link, s: &mut Shared, line: &str, in_job: bool) {
         // "$I" and friends are optional on some boards.
         if in_job && i != usize::MAX {
             l.abort = Some(format!("The laser rejected a command: {msg}"));
-        } else if !text.starts_with("$I") {
+        } else if !text.starts_with("$I") && text != "M5" {
             s.notices.push_back(msg.to_string());
         }
         return;
@@ -728,6 +835,11 @@ fn handle_line(l: &mut Link, s: &mut Shared, line: &str, in_job: bool) {
         let n = code.trim().parse().unwrap_or(0);
         s.alarm = Some(n);
         s.state = State::Alarm;
+        // Hitting a switch, stopping dead or failing to home all lose steps. A soft limit (2) does not.
+        if matches!(n, 1 | 3 | 6..=9) {
+            s.unsure = true;
+            s.homed = false;
+        }
         l.homing = false;
         l.flight.clear();
         l.manual.clear();
@@ -737,6 +849,7 @@ fn handle_line(l: &mut Link, s: &mut Shared, line: &str, in_job: bool) {
     } else if line.to_lowercase().starts_with("grbl") {
         // Also appears when the board restarts by itself.
         if in_job && !l.flight.is_empty() {
+            s.unsure = true;
             l.abort = Some("The laser restarted in the middle of the job. Common causes: a loose or long USB cable, or a weak power supply.".into());
         }
         l.welcomed = true;
@@ -749,6 +862,9 @@ fn handle_line(l: &mut Link, s: &mut Shared, line: &str, in_job: bool) {
         }
     } else if let Some(o) = line.strip_prefix("[OPT:") {
         let f: Vec<&str> = o.trim_end_matches(']').split(',').collect();
+        if let Some(n) = f.get(1).and_then(|n| n.parse::<usize>().ok()) {
+            s.planner = n.clamp(1, 2000);
+        }
         if let Some(n) = f.get(2).and_then(|n| n.parse::<usize>().ok()) {
             l.room = n.saturating_sub(1).clamp(RX_ROOM, 1023);
         }
@@ -757,7 +873,8 @@ fn handle_line(l: &mut Link, s: &mut Shared, line: &str, in_job: bool) {
 
 fn parse_status(l: &mut Link, s: &mut Shared, line: &str) {
     let mut f = line.trim_matches(['<', '>']).split('|');
-    let state = f.next().unwrap_or("").split(':').next().unwrap_or("");
+    let (state, detail) = f.next().map(|q| q.split_once(':').unwrap_or((q, ""))).unwrap_or_default();
+    s.braking = state == "Hold" && detail == "1";
     s.state = match state {
         "Idle" => State::Idle,
         "Run" => State::Run,
@@ -768,6 +885,8 @@ fn parse_status(l: &mut Link, s: &mut Shared, line: &str) {
         "Door" => State::Door,
         _ => State::Other,
     };
+    let resting = matches!(s.state, State::Idle | State::Alarm) && !l.homing;
+    l.stuck = if resting && !l.flight.is_empty() { l.stuck + 1 } else { 0 };
     if s.state == State::Alarm && l.flight.is_empty() && s.alarm.is_none() {
         s.alarm = Some(0);
     }
@@ -784,6 +903,12 @@ fn parse_status(l: &mut Link, s: &mut Shared, line: &str) {
         match k {
             "MPos" => s.mpos = vec3(v).unwrap_or(s.mpos),
             "WPos" => wpos = vec3(v),
+            "Ov" => {
+                let n: Vec<u16> = v.split(',').map_while(|q| q.parse().ok()).collect();
+                if let [feed, _, power] = n[..] {
+                    s.over = [feed, power];
+                }
+            }
             "WCO" => s.wco = vec3(v).unwrap_or(s.wco),
             _ => {}
         }
@@ -840,5 +965,82 @@ pub fn alarm_text(code: u32) -> &'static str {
         4 | 5 => "The probe did not work as expected.",
         6..=9 => "Homing did not finish. Check that nothing blocks the head and that the end switches work.",
         _ => "The laser is locked for safety. Home it, or unlock it if the head is where you expect.",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::doc::*;
+
+    /// A cable that swallows one "ok".
+    struct Lossy {
+        sim: crate::sim::SimPort,
+        text: Vec<u8>,
+        oks: usize,
+        lose: usize,
+    }
+    impl Port for Lossy {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let mut b = [0u8; 512];
+            let n = self.sim.read(&mut b)?;
+            for c in &b[..n] {
+                self.text.push(*c);
+                if self.text.ends_with(b"ok\r\n") {
+                    self.oks += 1;
+                    if self.oks == self.lose {
+                        self.text.truncate(self.text.len() - 4);
+                    }
+                }
+            }
+            let n = self.text.len().min(buf.len());
+            buf[..n].copy_from_slice(&self.text[..n]);
+            self.text.drain(..n);
+            Ok(n)
+        }
+        fn write_all(&mut self, data: &[u8]) -> io::Result<()> {
+            self.sim.write_all(data)
+        }
+    }
+
+    fn burn_with_lost_ok(lose_from_end: usize) -> Phase {
+        let mut q = Project::default();
+        let sub = Sub { paths: vec![Path::rect(10., 10., 20., 20.)], ..Default::default() };
+        q.add(Object::new("r", 4, Affine::IDENTITY, Shape::Vector(Arc::new(vec![sub; 40]))));
+        let m = Machine::default();
+        let job = Arc::new(crate::cam::build(&q, &m, true, &std::sync::atomic::AtomicBool::new(false)).ok().unwrap());
+        let lines = job.gcode(&m, p(0., 0.), 0).filter(|l| !l.starts_with(';')).count();
+        let (_tx, rx) = channel();
+        let mut w = Worker { rx, shared: Default::default(), repaint: Box::new(|| {}), link: None };
+        let port = Lossy { sim: crate::sim::SimPort::new(3000.0), text: vec![], oks: 0, lose: usize::MAX };
+        w.link = Some(w.handshake(Box::new(port)).unwrap_or_else(|e| panic!("{e}")));
+        // Count from here on.
+        let port = Lossy { sim: crate::sim::SimPort::new(3000.0), text: vec![], oks: 0, lose: lines - lose_from_end };
+        w.link.as_mut().unwrap().port = Box::new(port);
+        w.link.as_mut().unwrap().port.read(&mut [0u8; 256]).unwrap();
+        w.run_job(Start { job, machine: m, shift: p(0., 0.), from: 0, label: "t".into(), park: None, z0: None });
+        let ph = lock(&w.shared).progress.as_ref().unwrap().phase.clone();
+        ph
+    }
+
+    #[test]
+    fn a_lost_reply_at_the_end_does_not_hang_the_job() {
+        assert_eq!(burn_with_lost_ok(1), Phase::Done);
+    }
+
+    #[test]
+    fn settings_travel_alone() {
+        let (_tx, rx) = channel();
+        let mut w = Worker { rx, shared: Default::default(), repaint: Box::new(|| {}), link: None };
+        w.link = Some(w.handshake(Box::new(crate::sim::SimPort::new(100.0))).unwrap_or_else(|e| panic!("{e}")));
+        w.command(Cmd::Line("$32=1\n$$\nG4P0".into()));
+        let mut most = 0;
+        for _ in 0..200 {
+            w.pump(None);
+            let f = &w.link.as_ref().unwrap().flight;
+            most = most.max(f.len());
+        }
+        assert_eq!(most, 1);
+        assert_eq!(lock(&w.shared).settings_rev, 1);
     }
 }

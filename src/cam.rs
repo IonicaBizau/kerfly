@@ -279,7 +279,11 @@ pub fn sweep(job: &mut Job, mut rows: Vec<Row>, axis: Axis, feed: f64, m: &Machi
         let clip = |edge: f64, want: f64| {
             if on_bed && (0.0..=bed).contains(&edge) { want.clamp(0.0, bed) } else { want }
         };
-        let at = |u: f64| axis.xy(u + shift, row.v);
+        // The correction for right-to-left sweeps must not push the head over the edge either.
+        let at = |u: f64| {
+            let v = u + shift;
+            axis.xy(if on_bed && (0.0..=bed).contains(&u) { v.clamp(0.0, bed) } else { v }, row.v)
+        };
         let mut pos: Option<f64> = None;
         for (i, r) in runs.iter().enumerate() {
             let jump = match pos {

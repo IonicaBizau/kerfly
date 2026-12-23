@@ -40,6 +40,19 @@ impl App {
                     });
                 }
             });
+            let recent: Vec<std::path::PathBuf> = self.settings.recent.iter().filter(|f| f.exists()).take(6).cloned().collect();
+            if !recent.is_empty() {
+                card(ui, |ui| {
+                    title(ui, "Recent files");
+                    for f in recent {
+                        let n = f.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                        if ui.add(egui::Button::new(n).truncate()).on_hover_text(f.display().to_string()).clicked() {
+                            let ctx = ui.ctx().clone();
+                            self.open_path(&f, None, &ctx);
+                        }
+                    }
+                });
+            }
         }
     }
 
@@ -47,31 +60,64 @@ impl App {
         card(ui, |ui| {
             let sel = self.selection.clone();
             let one = (sel.len() == 1).then(|| sel[0]);
-            let name = match one.and_then(|id| self.project.get(id)) {
+            let heading = match one.and_then(|id| self.project.get(id)) {
                 Some(o) => o.name.clone(),
                 None => format!("{} objects", sel.len()),
             };
             ui.horizontal(|ui| {
-                ui.add(egui::Label::new(RichText::new(name).strong().size(15.5)).truncate());
+                ui.add(egui::Label::new(RichText::new(heading).strong().size(15.5)).truncate());
             });
 
             // What should happen with it
             let pics = self.project.objects.iter().filter(|o| sel.contains(&o.id)).any(|o| o.is_picture());
-            let step = self.project.objects.iter().find(|o| sel.contains(&o.id)).map(|o| o.step).unwrap_or(1);
-            let kind = self.project.step(step).map(|s| s.kind).unwrap_or(OpKind::Engrave);
-            let mut k = kind;
-            let all: Vec<(OpKind, &str, &str)> = if pics {
-                [OpKind::Photo, OpKind::Engrave].iter().map(|k| (*k, k.label(), k.hint())).collect()
-            } else {
-                [OpKind::Engrave, OpKind::Score, OpKind::Cut].iter().map(|k| (*k, k.label(), k.hint())).collect()
-            };
-            if segmented(ui, &mut k, &all) {
-                let id = self.project.step_for(k);
-                for o in self.project.objects.iter_mut().filter(|o| sel.contains(&o.id)) {
-                    o.step = id;
+            let kinds: Vec<(u64, String, OpKind)> = self
+                .project
+                .objects
+                .iter()
+                .filter(|o| sel.contains(&o.id))
+                .map(|o| (o.id, o.name.clone(), self.project.step(o.step).map_or(OpKind::Engrave, |s| s.kind)))
+                .collect();
+            let mixed = kinds.windows(2).any(|w| w[0].2 != w[1].2);
+            if mixed && kinds.len() <= 12 {
+                // One line per object, so an imported drawing can be checked and corrected at a glance.
+                for (id, n, kind) in kinds {
+                    let pic = self.project.get(id).is_some_and(|o| o.is_picture());
+                    let mut k = kind;
+                    ui.horizontal(|ui| {
+                        let short = n.rsplit_once(" (").map_or(n.as_str(), |q| q.1.trim_end_matches(')'));
+                        let w = ui.available_width() - 130.0;
+                        ui.allocate_ui_with_layout(vec2(w, 26.0), Layout::left_to_right(Align::Center), |ui| {
+                            ui.set_min_width(w);
+                            ui.add(egui::Label::new(short).truncate()).on_hover_text(&n);
+                        });
+                        let c = ComboBox::from_id_salt(("kind", id)).selected_text(k.label()).width(112.0).show_ui(ui, |ui| {
+                            let all: &[OpKind] = if pic { &[OpKind::Photo, OpKind::Engrave] } else { &[OpKind::Engrave, OpKind::Score, OpKind::Cut] };
+                            for q in all {
+                                ui.selectable_value(&mut k, *q, q.label()).on_hover_text(q.hint());
+                            }
+                        });
+                        name(c.response, &format!("What to do with {n}"));
+                    });
+                    if k != kind {
+                        let step = self.project.step_for(k);
+                        self.project.get_mut(id).into_iter().for_each(|o| o.step = step);
+                    }
                 }
+            } else {
+                let mut k = kinds.first().map(|q| q.2).filter(|_| !mixed);
+                let all: Vec<(Option<OpKind>, &str, &str)> = if pics {
+                    [OpKind::Photo, OpKind::Engrave].iter().map(|k| (Some(*k), k.label(), k.hint())).collect()
+                } else {
+                    [OpKind::Engrave, OpKind::Score, OpKind::Cut].iter().map(|k| (Some(*k), k.label(), k.hint())).collect()
+                };
+                if let (true, Some(k)) = (segmented(ui, &mut k, &all), k) {
+                    let id = self.project.step_for(k);
+                    for o in self.project.objects.iter_mut().filter(|o| sel.contains(&o.id)) {
+                        o.step = id;
+                    }
+                }
+                small(ui, k.map_or("These objects burn in different ways", |k| k.hint()));
             }
-            small(ui, k.hint());
 
             let b = self.selection_box();
             if !b.is_empty() {
@@ -133,11 +179,40 @@ impl App {
                     }
                 });
             }
+            egui::CollapsingHeader::new("Copies in a grid").show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    name(ui.add(DragValue::new(&mut self.grid.0).range(1..=50).speed(0.05)), "Columns");
+                    ui.label("×");
+                    name(ui.add(DragValue::new(&mut self.grid.1).range(1..=50).speed(0.05)), "Rows");
+                    name(ui.add(DragValue::new(&mut self.grid.2).range(0.0..=100.0).speed(0.1).max_decimals(1).prefix("gap ").suffix(" mm")), "Gap");
+                    if ui.add_enabled(self.grid.0 * self.grid.1 > 1, egui::Button::new("Make")).clicked() {
+                        self.make_grid();
+                    }
+                });
+            });
             if let Some(id) = one {
                 self.text_controls(ui, id);
                 self.picture_controls(ui, id);
             }
         });
+    }
+
+    /// Fill a grid with copies, to the right and towards the back.
+    pub fn make_grid(&mut self) {
+        let (cols, rows, gap) = self.grid;
+        let (src, b) = (self.selected(), self.selection_box());
+        if b.is_empty() || src.len() * (cols * rows) as usize > 5000 {
+            return self.toast(WARN, "That would be too many copies.");
+        }
+        for r in 0..rows {
+            for c in (0..cols).filter(|c| (r, *c) != (0, 0)) {
+                for mut o in src.iter().cloned() {
+                    o.xf = o.xf.then(Affine::translate((b.w() + gap) * c as f64, (b.h() + gap) * r as f64));
+                    let id = self.project.add(o);
+                    self.selection.push(id);
+                }
+            }
+        }
     }
 
     fn break_apart(&mut self, id: u64) {
@@ -237,6 +312,26 @@ impl App {
         }
     }
 
+    /// Switch to a material, with the settings used last time or else the suggested ones.
+    pub fn use_material(&mut self, n: String) {
+        self.project.steps = match self.settings.recall(&n) {
+            Some(st) => with_steps(&self.project.steps, st),
+            None => self.suggested(&n),
+        };
+        self.project.material = n;
+    }
+
+    /// The current steps with the saved or suggested values for a material filled in.
+    fn suggested(&self, material: &str) -> Vec<Step> {
+        let mut steps = self.project.steps.clone();
+        if let Some(q) = self.settings.presets.iter().find(|q| q.name == material) {
+            q.apply(&mut steps);
+        } else if let Some(q) = MATERIALS.iter().find(|q| q.name == material) {
+            q.apply(&mut steps, &self.settings.machine);
+        }
+        steps
+    }
+
     fn material_card(&mut self, ui: &mut Ui) {
         card(ui, |ui| {
             title(ui, "Material");
@@ -268,14 +363,10 @@ impl App {
             name(c.response, "Material");
             if let Some(n) = forget {
                 self.settings.presets.retain(|q| q.name != n);
+                self.settings.memory.retain(|q| q.material != n);
             }
             if let Some(n) = pick {
-                if let Some(q) = self.settings.presets.iter().find(|q| q.name == n) {
-                    q.apply(&mut self.project.steps);
-                } else if let Some(q) = MATERIALS.iter().find(|q| q.name == n) {
-                    q.apply(&mut self.project.steps, &self.settings.machine);
-                }
-                self.project.material = n;
+                self.use_material(n);
             }
             let own = self.settings.presets.iter().any(|q| q.name == self.project.material);
             if let (Some(q), false) = (MATERIALS.iter().find(|q| q.name == self.project.material), own) {
@@ -290,7 +381,16 @@ impl App {
                 if q.cut.is_none() && cutting {
                     note(ui, WARN, "There is no cutting suggestion for this material. Check the cut settings below yourself.");
                 }
-                small(ui, "Suggested values are a starting point. A quick material test finds the best ones for your laser.");
+                if self.project.steps == self.suggested(&self.project.material) {
+                    small(ui, "Suggested values are a starting point. A quick material test finds the best ones for your laser.");
+                }
+            }
+            let suggested = self.suggested(&self.project.material);
+            if self.project.steps != suggested {
+                small(ui, "You changed these settings. Kerfly remembers them for this material.");
+                if ui.button(if own { "Back to my saved values" } else { "Back to suggested values" }).clicked() {
+                    self.project.steps = suggested;
+                }
             }
             ui.horizontal(|ui| {
                 if ui.button("Material test").clicked() {
@@ -511,4 +611,18 @@ impl App {
         let m = &self.settings.machine;
         self.laser.send(Cmd::Pointer(on.then_some(m.s_max * m.pointer_power / 100.0)));
     }
+}
+
+/// Take over remembered values step by step; the project's own step ids and extra steps stay.
+fn with_steps(now: &[Step], from: &[Step]) -> Vec<Step> {
+    let mut used = vec![false; from.len()];
+    now.iter()
+        .map(|s| match (0..from.len()).find(|i| !used[*i] && from[*i].kind == s.kind) {
+            Some(i) => {
+                used[i] = true;
+                Step { id: s.id, name: s.name.clone(), color: s.color, enabled: s.enabled, ..from[i].clone() }
+            }
+            None => s.clone(),
+        })
+        .collect()
 }

@@ -24,7 +24,7 @@ fn job(m: &Machine) -> Arc<Job> {
     Arc::new(cam::build(&q, m, true, &AtomicBool::new(false)).ok().unwrap())
 }
 fn start(l: &Laser, j: &Arc<Job>, from: usize) {
-    l.send(Cmd::Start(Box::new(Start { job: j.clone(), machine: Machine::default(), shift: p(0., 0.), from, label: "t".into(), park: Some(p(0., 0.)) })));
+    l.send(Cmd::Start(Box::new(Start { job: j.clone(), machine: Machine::default(), shift: p(0., 0.), from, label: "t".into(), park: Some(p(0., 0.)), z0: None })));
     wait(l, "start", |s| s.progress.as_ref().is_some_and(|q| q.phase == Phase::Running && q.index >= from));
 }
 fn phase(s: &Shared) -> Option<Phase> {
@@ -61,6 +61,8 @@ fn pause_resume_stop_then_continue_from_there() {
     l.send(Cmd::Stop);
     wait(&l, "stopped", |s| phase(s) == Some(Phase::Stopped));
     assert!(t.elapsed() < Duration::from_millis(1500));
+    // Stopping waits until the head stands still: no alarm, and the position is still good.
+    assert!(l.view().alarm.is_none() && !l.view().unsure);
     let i = l.view().progress.as_ref().unwrap().index;
     assert!(i > 100 && i < j.moves.len());
     wait(&l, "idle", |s| s.state == State::Idle);
@@ -113,4 +115,16 @@ fn jog_limits_are_explained() {
     wait(&l, "notice", |s| s.notices.iter().any(|n| n.contains("work area")));
     l.send(Cmd::Goto { x: 50.0, y: 60.0, feed: 3000.0 });
     wait(&l, "arrived", |s| s.state == State::Idle && s.wpos().dist(p(50., 60.)) < 0.01);
+}
+
+#[test]
+fn speed_and_power_can_be_adjusted_during_a_burn() {
+    let l = connect(20.0);
+    let j = job(&Machine::default());
+    start(&l, &j, 0);
+    l.send(Cmd::Adjust(0x91));
+    l.send(Cmd::Adjust(0x9B));
+    wait(&l, "adjusted", |s| s.over == [110, 90]);
+    l.send(Cmd::Stop);
+    wait(&l, "stopped", |s| phase(s) == Some(Phase::Stopped));
 }
