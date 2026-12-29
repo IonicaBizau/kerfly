@@ -1,0 +1,31 @@
+{
+  "name": "Maple",
+  "about": "maple autumn leaves canada",
+  "stem": 0.016,
+  "twigs": 1,
+  "bunch": 3,
+  "along": [
+    {
+      "part": "palm_leaf",
+      "size": 0.24,
+      "width": 0.95,
+      "spacing": 0.17,
+      "side": "alternate",
+      "angle": 56,
+      "stalk": 0.045,
+      "from": 0.12,
+      "count": 5
+    }
+  ],
+  "tip": [
+    {
+      "part": "palm_leaf",
+      "size": 0.22,
+      "width": 0.95,
+      "spacing": 0.1,
+      "side": "alternate",
+      "angle": 40,
+      "count": 5
+    }
+  ]
+}

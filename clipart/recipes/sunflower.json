@@ -1,0 +1,53 @@
+{
+  "name": "Sunflower",
+  "about": "sunflower summer farm",
+  "stem": 0.016,
+  "twigs": 0,
+  "bunch": 3,
+  "along": [
+    {
+      "part": "flower",
+      "size": 0.27,
+      "width": 0.32,
+      "spacing": 0.34,
+      "side": "alternate",
+      "angle": 50,
+      "stalk": 0.05,
+      "from": 0.2,
+      "to": 0.9,
+      "count": 17,
+      "only": [
+        "corner",
+        "border",
+        "divider",
+        "wreath",
+        "laurel",
+        "heart",
+        "frame",
+        "sprig"
+      ]
+    },
+    {
+      "part": "heart_leaf",
+      "size": 0.17,
+      "width": 0.66,
+      "spacing": 0.13,
+      "side": "alternate",
+      "angle": 50,
+      "bend": -0.2,
+      "from": 0.1,
+      "to": 0.95
+    }
+  ],
+  "tip": [
+    {
+      "part": "flower",
+      "size": 0.3,
+      "width": 0.32,
+      "spacing": 0.1,
+      "side": "alternate",
+      "angle": 40,
+      "count": 18
+    }
+  ]
+}

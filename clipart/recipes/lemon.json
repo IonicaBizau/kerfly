@@ -1,0 +1,40 @@
+{
+  "name": "Lemon",
+  "about": "lemon citrus fruit kitchen",
+  "stem": 0.018,
+  "twigs": 1,
+  "bunch": 3,
+  "along": [
+    {
+      "part": "berry",
+      "size": 0.17,
+      "width": 0.74,
+      "spacing": 0.28,
+      "side": "inner",
+      "angle": 72,
+      "stalk": 0.02,
+      "from": 0.22,
+      "to": 0.9
+    },
+    {
+      "part": "leaf",
+      "size": 0.17,
+      "width": 0.42,
+      "spacing": 0.1,
+      "side": "alternate",
+      "angle": 44,
+      "bend": -0.3,
+      "from": 0.12
+    }
+  ],
+  "tip": [
+    {
+      "part": "leaf",
+      "size": 0.16,
+      "width": 0.42,
+      "spacing": 0.1,
+      "side": "alternate",
+      "angle": 40
+    }
+  ]
+}

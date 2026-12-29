@@ -1,0 +1,49 @@
+{
+  "name": "Fir",
+  "about": "fir pine needles christmas cones evergreen",
+  "stem": 0.018,
+  "twigs": 4,
+  "bunch": 5,
+  "along": [
+    {
+      "part": "cone",
+      "size": 0.17,
+      "width": 0.5,
+      "spacing": 0.36,
+      "side": "inner",
+      "angle": 80,
+      "stalk": 0.012,
+      "from": 0.22,
+      "to": 0.8,
+      "only": [
+        "corner",
+        "border",
+        "wreath",
+        "laurel",
+        "heart",
+        "frame",
+        "sprig"
+      ]
+    },
+    {
+      "part": "leaf",
+      "size": 0.11,
+      "width": 0.12,
+      "spacing": 0.03,
+      "side": "both",
+      "angle": 46,
+      "bend": -0.3,
+      "from": 0.06
+    }
+  ],
+  "tip": [
+    {
+      "part": "leaf",
+      "size": 0.1,
+      "width": 0.12,
+      "spacing": 0.1,
+      "side": "alternate",
+      "angle": 40
+    }
+  ]
+}

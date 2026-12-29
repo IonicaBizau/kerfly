@@ -1,0 +1,29 @@
+{
+  "name": "Willow",
+  "about": "willow eucalyptus long narrow leaves",
+  "stem": 0.013,
+  "twigs": 2,
+  "bunch": 5,
+  "along": [
+    {
+      "part": "leaf",
+      "size": 0.24,
+      "width": 0.17,
+      "spacing": 0.085,
+      "side": "alternate",
+      "angle": 34,
+      "bend": -0.55,
+      "from": 0.12
+    }
+  ],
+  "tip": [
+    {
+      "part": "leaf",
+      "size": 0.2,
+      "width": 0.17,
+      "spacing": 0.1,
+      "side": "alternate",
+      "angle": 40
+    }
+  ]
+}

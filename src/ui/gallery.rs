@@ -1,7 +1,7 @@
 //! The gallery of ready-made designs. Drawings are prepared by a worker, so the window never waits for them.
 use super::canvas::{Map, coverage, polyline, quad};
 use super::*;
-use crate::templates::{Cat, Opts, TEMPLATES, THICKNESS};
+use crate::templates::{Cat, Opts, TEMPLATES, THICKNESS, Template};
 use egui::{Rect, Response, TextureHandle};
 
 /// A design that is ready to be shown and used.
@@ -9,9 +9,14 @@ struct Ready {
     opts: Opts,
     bed: (f64, f64),
     objects: Vec<(OpKind, Object)>,
+    sketch: Sketch,
+}
+
+/// A small picture of a design.
+pub(super) struct Sketch {
     lines: Vec<(OpKind, Path)>,
     fill: Option<(TextureHandle, BBox)>,
-    area: BBox,
+    pub area: BBox,
 }
 
 type Made = (usize, bool, Option<Ready>);
@@ -22,6 +27,7 @@ pub struct Gallery {
     pick: usize,
     pub opts: Opts,
     filter: Option<Cat>,
+    pub search: String,
     /// The thickness that was filled in from the material. A different one was typed by the user.
     filled: Option<f64>,
     /// What the worker is drawing or failed to draw; it is not asked for the same thing twice.
@@ -39,6 +45,7 @@ impl Default for Gallery {
             pick: 0,
             opts: TEMPLATES[0].opts(),
             filter: None,
+            search: String::new(),
             filled: None,
             asked: None,
             busy: false,
@@ -49,6 +56,11 @@ impl Default for Gallery {
 }
 
 impl Gallery {
+    fn found(&self) -> Vec<usize> {
+        let words = self.search.to_lowercase();
+        let fits = |t: &Template| words.split_whitespace().all(|w| format!("{} {} {}", t.name, t.about, what(t.cat)).to_lowercase().contains(w));
+        (0..TEMPLATES.len()).filter(|i| self.filter.is_none_or(|c| c == TEMPLATES[*i].cat) && fits(&TEMPLATES[*i])).collect()
+    }
     pub fn all_drawn(&self) -> bool {
         self.small.iter().all(|q| q.is_some())
     }
@@ -57,33 +69,52 @@ impl Gallery {
 fn make(ctx: &egui::Context, i: usize, opts: Opts, bed: (f64, f64), px: f64) -> Option<Ready> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let objects = TEMPLATES[i].build(&opts, bed);
-        let (mut lines, mut fills) = (vec![], vec![]);
-        for (kind, o) in &objects {
-            for s in o.shape.subs().into_iter().flat_map(|s| s.iter()) {
-                let to = |v: &[Path]| -> Vec<Path> { v.iter().map(|q| q.transformed(&o.xf)).collect() };
-                if kind.is_raster() {
-                    fills.push(Sub { paths: to(s.fill_paths()), ink: None, ..s.clone() });
-                } else {
-                    lines.extend(to(&s.paths).into_iter().map(|q| (*kind, q)));
-                }
-            }
-        }
-        let b = fills.iter().fold(BBox::EMPTY, |b, s| b.union(&s.bbox()));
-        let fill = (!b.is_empty() && b.w() > 0.0 && b.h() > 0.0).then(|| {
-            let k = px / b.w().max(b.h());
-            let (w, h) = (((b.w() * k) as usize).max(2), ((b.h() * k) as usize).max(2));
-            let img = egui::ColorImage::new([w, h], coverage(&fills, &b, w, h).into_iter().map(Color32::from_white_alpha).collect());
-            (ctx.load_texture(format!("design{i}"), img, egui::TextureOptions::LINEAR), b)
-        });
-        let area = objects.iter().fold(BBox::EMPTY, |b, o| b.union(&o.1.bbox()));
-        Ready { opts, bed, objects, lines, fill, area }
+        let sketch = sketch(ctx, &format!("design{i}"), &objects, px);
+        Ready { opts, bed, objects, sketch }
     }))
     .ok()
 }
 
-fn paint(pt: &egui::Painter, r: Rect, q: &Ready) {
-    let zoom = (r.width() as f64 / q.area.w().max(1.0)).min(r.height() as f64 / q.area.h().max(1.0)) as f32;
-    let map = Map { rect: r, view: View { center: q.area.center(), zoom } };
+pub(super) fn sketch(ctx: &egui::Context, name: &str, objects: &[(OpKind, Object)], px: f64) -> Sketch {
+    let (mut lines, mut fills) = (vec![], vec![]);
+    for (kind, o) in objects {
+        for s in o.shape.subs().into_iter().flat_map(|s| s.iter()) {
+            let to = |v: &[Path]| -> Vec<Path> { v.iter().map(|q| q.transformed(&o.xf)).collect() };
+            if kind.is_raster() {
+                fills.push(Sub { paths: to(s.fill_paths()), ink: None, ..s.clone() });
+            } else {
+                lines.extend(to(&s.paths).into_iter().map(|q| (*kind, q)));
+            }
+        }
+    }
+    let b = fills.iter().fold(BBox::EMPTY, |b, s| b.union(&s.bbox()));
+    let fill = (!b.is_empty() && b.w() > 0.0 && b.h() > 0.0).then(|| {
+        let k = px / b.w().max(b.h());
+        let (w, h) = (((b.w() * k) as usize).max(2), ((b.h() * k) as usize).max(2));
+        let img = egui::ColorImage::new([w, h], coverage(&fills, &b, w, h).into_iter().map(Color32::from_white_alpha).collect());
+        (ctx.load_texture(name, img, egui::TextureOptions::LINEAR), b)
+    });
+    let area = objects.iter().fold(BBox::EMPTY, |b, o| b.union(&o.1.bbox()));
+    Sketch { lines, fill, area }
+}
+
+impl Sketch {
+    /// Shown as part of this area.
+    pub fn of(self, area: BBox) -> Sketch {
+        Sketch { area, ..self }
+    }
+    /// Its area fills this place.
+    pub fn map(&self, r: Rect) -> Map {
+        let zoom = (r.width() as f64 / self.area.w().max(1.0)).min(r.height() as f64 / self.area.h().max(1.0)) as f32;
+        Map { rect: r, view: View { center: self.area.center(), zoom } }
+    }
+    pub fn paint(&self, pt: &egui::Painter, r: Rect) {
+        paint(pt, r, self);
+    }
+}
+
+fn paint(pt: &egui::Painter, r: Rect, q: &Sketch) {
+    let map = q.map(r);
     let color = |k: OpKind| {
         let [r, g, b] = Step::new(0, k).color;
         Color32::from_rgb(r, g, b)
@@ -101,6 +132,7 @@ fn what(c: Cat) -> &'static str {
         Cat::Engrave => "Engrave",
         Cat::Cut => "Cut",
         Cat::Both => "Engrave and cut",
+        Cat::Board => "Engrave on a board",
     }
 }
 
@@ -188,12 +220,14 @@ impl App {
                 if ui.button("Close").clicked() {
                     self.dialog = Dialog::None;
                 }
+                let r = ui.add(egui::TextEdit::singleline(&mut self.gallery.search).hint_text("Search, for example: coffee").desired_width(200.0));
+                name(r, "Search designs");
             });
         });
         ui.horizontal_top(|ui| {
             let side = 270.0;
             ui.allocate_ui_with_layout(vec2(ui.available_width() - side - 16.0, height), Layout::top_down(Align::Min), |ui| {
-                let all = [(None, "All", "Every design"), (Some(Cat::Both), "Engrave and cut", "Cut out and engraved"), (Some(Cat::Cut), "Cut", "Only cut, or cut with light lines"), (Some(Cat::Engrave), "Engrave", "Engraved on something you already have")];
+                let all = [(None, "All", "Every design"), (Some(Cat::Both), "Engrave and cut", "Cut out and engraved"), (Some(Cat::Cut), "Cut", "Only cut, or cut with light lines"), (Some(Cat::Engrave), "Engrave", "Engraved on something you already have"), (Some(Cat::Board), "Boards", "For cutting boards and the kitchen, with your own words")];
                 segmented(ui, &mut self.gallery.filter, &all);
                 egui::ScrollArea::vertical().id_salt(("designs", self.gallery.filter.map(|c| c as u8))).auto_shrink([false, false]).show(ui, |ui| self.design_cards(ui));
             });
@@ -210,8 +244,17 @@ impl App {
         ui.spacing_mut().item_spacing = Vec2::splat(GAP);
         let cols = ((ui.available_width() + GAP) / 150.0).floor().max(1.0);
         let w = ((ui.available_width() - 8.0 + GAP) / cols - GAP).floor();
-        let list: Vec<usize> = (0..TEMPLATES.len()).filter(|i| self.gallery.filter.is_none_or(|c| c == TEMPLATES[*i].cat)).collect();
+        let list: Vec<usize> = self.gallery.found();
+        if list.is_empty() {
+            small(ui, "Nothing was found. Try another word.");
+        }
         for line in list.chunks(cols as usize) {
+            // Rows that cannot be seen only take their place.
+            let row = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), w * 0.8 + 30.0));
+            if !ui.is_rect_visible(row) && !line.contains(&self.gallery.pick) {
+                ui.allocate_space(row.size());
+                continue;
+            }
             ui.horizontal(|ui| {
                 for i in line {
                     let r = self.design_card(ui, *i, vec2(w, w * 0.8 + 30.0));
@@ -236,14 +279,17 @@ impl App {
             pt.rect_stroke(rect, 9.0, Stroke::new(if on || resp.has_focus() { 2.0 } else { 0.0 }, ACCENT), egui::StrokeKind::Inside);
             let picture = Rect::from_min_max(rect.min, pos2(rect.max.x, rect.max.y - 28.0)).shrink(10.0);
             match &self.gallery.small[i] {
-                Some(q) => paint(&pt, picture, q),
+                Some(q) => q.sketch.paint(&pt, picture),
                 None => {
                     pt.text(picture.center(), Align2::CENTER_CENTER, "…", FontId::proportional(20.0), v.weak_text_color());
                 }
             }
-            pt.text(pos2(rect.center().x, rect.bottom() - 9.0), Align2::CENTER_BOTTOM, t.name, FontId::proportional(13.0), v.text_color());
+            let mut job = egui::text::LayoutJob::simple_singleline(t.name.into(), FontId::proportional(13.0), v.text_color());
+            job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width() - 10.0);
+            let g = ui.fonts_mut(|f| f.layout_job(job));
+            pt.galley(pos2(rect.center().x - g.size().x / 2.0, rect.bottom() - 9.0 - g.size().y), g, v.text_color());
         }
-        resp.on_hover_text(what(t.cat))
+        resp.on_hover_text(format!("{}\n{}", t.name, what(t.cat)))
     }
 
     fn design_details(&mut self, ui: &mut Ui, ctx: &egui::Context) {
@@ -253,7 +299,7 @@ impl App {
         ui.painter().rect_filled(rect, 9.0, ui.visuals().widgets.inactive.weak_bg_fill.gamma_multiply(0.4));
         // While a change is being drawn, the last picture stays.
         match self.gallery.large.as_ref().filter(|q| q.0 == i).map(|q| &q.1).or(self.gallery.small[i].as_ref()) {
-            Some(q) => paint(&ui.painter_at(rect), rect.shrink(12.0), q),
+            Some(q) => q.sketch.paint(&ui.painter_at(rect), rect.shrink(12.0)),
             None => {
                 ui.painter().text(rect.center(), Align2::CENTER_CENTER, "Drawing…", FontId::proportional(14.0), ui.visuals().weak_text_color());
             }
@@ -262,7 +308,10 @@ impl App {
         small(ui, t.about);
         let g = &mut self.gallery;
         if let Some((label, _)) = t.text {
-            row(ui, label, "", |ui| ui.add(egui::TextEdit::singleline(&mut g.opts.text).char_limit(60).desired_width(120.0)));
+            row(ui, label, "", |ui| ui.add(egui::TextEdit::singleline(&mut g.opts.text).char_limit(60).desired_width(150.0)));
+        }
+        if let Some((label, _)) = t.second {
+            row(ui, label, "Leave it empty to do without", |ui| ui.add(egui::TextEdit::singleline(&mut g.opts.second).char_limit(60).desired_width(150.0)));
         }
         for (v, f) in g.opts.n.iter_mut().zip(t.fields) {
             let tip = if f.label == THICKNESS { "Measure it: 3 mm plywood is often a little thicker or thinner" } else { "" };
@@ -275,7 +324,7 @@ impl App {
         let (bw, bh) = (self.settings.machine.bed_w, self.settings.machine.bed_h);
         let mut fits = true;
         if let Some(q) = self.chosen() {
-            let (w, h) = (q.area.w(), q.area.h());
+            let (w, h) = (q.sketch.area.w(), q.sketch.area.h());
             small(ui, &format!("Needs {w:.0} × {h:.0} mm of material"));
             if w > bw + 1e-3 || h > bh + 1e-3 {
                 // Shrinking parts that slot together would make them useless.
@@ -342,7 +391,7 @@ impl App {
     }
 
     /// The middle of the free area closest to the middle of the bed.
-    fn free_spot(&self, taken: &[BBox], w: f64, h: f64) -> Option<P> {
+    pub(super) fn free_spot(&self, taken: &[BBox], w: f64, h: f64) -> Option<P> {
         let (bw, bh) = (self.settings.machine.bed_w, self.settings.machine.bed_h);
         let steps = |room: f64| (0..=40).map(move |i| room * i as f64 / 40.0);
         if w > bw || h > bh {

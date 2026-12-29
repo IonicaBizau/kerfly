@@ -63,7 +63,7 @@ pub fn write(job: &mut Job, t: &str, at: P, h: f64, feed: f64, s: u16) {
         for stroke in glyph(c).split(' ').filter(|s| !s.is_empty()) {
             let d: Vec<f64> = stroke.bytes().map(|b| (b - b'0') as f64).collect();
             let pts = d.chunks(2).map(|q| p(at.x + (i as f64 * 6.0 + q[0]) * k, at.y + q[1] * k)).collect();
-            follow(job, &Path::new(pts, false), feed, s, 0, 0.0);
+            follow(job, &Path::new(pts, false), feed, s, 0, 0.0, 0.0);
         }
     }
 }
@@ -73,7 +73,7 @@ fn begin(job: &mut Job, name: &str, kind: OpKind, air: bool) {
 }
 
 fn seg(job: &mut Job, a: P, b: P, feed: f64, s: u16) {
-    follow(job, &Path::new(vec![a, b], false), feed, s, 0, 0.0);
+    follow(job, &Path::new(vec![a, b], false), feed, s, 0, 0.0, 0.0);
 }
 
 /// Power and speed for a crisp, thin mark. The user can override both.
@@ -498,7 +498,7 @@ impl MaterialTest {
             } else {
                 for c in 0..self.cols {
                     let o = self.cell_at(c, r);
-                    follow(&mut j, &Path::rect(o.x, o.y, self.cell, self.cell), f, power(self.power_at(c)), 0, 0.0);
+                    follow(&mut j, &Path::rect(o.x, o.y, self.cell, self.cell), f, power(self.power_at(c)), 0, 0.0, OVERCUT);
                 }
             }
         }

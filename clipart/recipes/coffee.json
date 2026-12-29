@@ -1,0 +1,39 @@
+{
+  "name": "Coffee branch",
+  "about": "coffee beans cafe kitchen",
+  "stem": 0.016,
+  "twigs": 1,
+  "bunch": 3,
+  "along": [
+    {
+      "part": "berry",
+      "size": 0.065,
+      "width": 0.8,
+      "spacing": 0.062,
+      "side": "inner",
+      "angle": 64,
+      "from": 0.14,
+      "to": 0.9
+    },
+    {
+      "part": "leaf",
+      "size": 0.22,
+      "width": 0.38,
+      "spacing": 0.14,
+      "side": "both",
+      "angle": 48,
+      "bend": -0.3,
+      "from": 0.12
+    }
+  ],
+  "tip": [
+    {
+      "part": "leaf",
+      "size": 0.18,
+      "width": 0.38,
+      "spacing": 0.1,
+      "side": "alternate",
+      "angle": 40
+    }
+  ]
+}

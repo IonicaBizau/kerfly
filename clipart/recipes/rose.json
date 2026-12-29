@@ -1,0 +1,50 @@
+{
+  "name": "Rose",
+  "about": "rose flowers romantic love wedding",
+  "stem": 0.016,
+  "twigs": 0,
+  "bunch": 3,
+  "along": [
+    {
+      "part": "rose",
+      "size": 0.2,
+      "width": 1,
+      "spacing": 0.34,
+      "side": "alternate",
+      "angle": 46,
+      "stalk": 0.04,
+      "from": 0.22,
+      "to": 0.92,
+      "only": [
+        "corner",
+        "border",
+        "divider",
+        "wreath",
+        "laurel",
+        "heart",
+        "frame",
+        "sprig"
+      ]
+    },
+    {
+      "part": "leaf",
+      "size": 0.14,
+      "width": 0.5,
+      "spacing": 0.095,
+      "side": "alternate",
+      "angle": 48,
+      "bend": -0.3,
+      "from": 0.1
+    }
+  ],
+  "tip": [
+    {
+      "part": "rose",
+      "size": 0.23,
+      "width": 1,
+      "spacing": 0.1,
+      "side": "alternate",
+      "angle": 40
+    }
+  ]
+}

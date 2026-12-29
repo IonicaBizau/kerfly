@@ -63,6 +63,7 @@ fn tall_narrow_areas_are_swept_along_their_long_side() {
 fn kerf_grows_parts_and_shrinks_holes() {
     let mut q = project(vec![vector(vec![Path::rect(10., 10., 50., 50.), Path::rect(20., 20., 10., 10.)], 4)]);
     q.steps[3].kerf = 0.2;
+    q.steps[3].overcut = 0.0;
     let j = build(&q, &Machine::default());
     let b = j.burn.unwrap();
     assert!((b.w() - 50.2).abs() < 0.01, "{}", b.w());
@@ -74,7 +75,11 @@ fn tabs_leave_bridges() {
     let mut q = project(vec![vector(vec![Path::rect(10., 10., 50., 50.)], 4)]);
     q.steps[3].tabs = 4;
     q.steps[3].tab_width = 1.0;
+    q.steps[3].overcut = 0.0;
     assert!((burnt(&build(&q, &Machine::default())) - 196.0).abs() < 0.01);
+    // The first bridge spans 24.5 to 25.5 mm: a long overcut must not cut through it.
+    q.steps[3].overcut = 30.0;
+    assert!((burnt(&build(&q, &Machine::default())) - 196.0 - 29.0).abs() < 0.01);
 }
 
 #[test]
@@ -102,7 +107,7 @@ fn gcode_is_safe_compact_and_resumable() {
         assert!(l.len() < 70);
         assert!(!(l.starts_with("G0") && s != 0), "travel with laser on: {l}");
     }
-    assert_eq!(g[g.len() - 2], "M5S0");
+    assert_eq!(g[g.len() - 4..], ["S0", "M5", "G4P0.1", "M9"]);
     let half = j.moves.len() / 2;
     let r: Vec<String> = j.gcode(&m, p(0., 0.), half).collect();
     assert!(r.iter().take(8).any(|l| l.starts_with("M4")));
@@ -179,4 +184,91 @@ fn kerf_sees_holes_in_other_objects_and_keeps_shared_edges() {
     assert!(upright(9.9, 25.0) && upright(50.1, 25.0), "the part grows");
     assert!(upright(20.1, 25.0) && upright(29.9, 25.0), "the hole shrinks");
     assert!(upright(120.1, 20.0) || upright(119.9, 20.0), "neighbours are cut apart");
+}
+
+/// One outline drawn at 100 mm/s with 30 % power. Returns the beam-on points, the start first.
+fn outline(q: Path, overcut: f64) -> (Job, Vec<P>) {
+    let mut prj = project(vec![vector(vec![q], 3)]);
+    (prj.steps[2].speed, prj.steps[2].power, prj.steps[2].overcut) = (6000.0, 30.0, overcut);
+    let j = build(&prj, &Machine::default());
+    assert!(j.moves[0].is_rapid() && j.moves[1..].iter().all(|m| m.s == 3000 && m.feed == 6000), "same power and speed throughout");
+    let pts = j.moves.iter().map(|m| m.p()).collect();
+    (j, pts)
+}
+fn length(v: &[P]) -> f64 {
+    v.windows(2).map(|w| w[0].dist(w[1])).sum()
+}
+
+#[test]
+fn overcut_goes_past_the_corner_of_a_rectangle() {
+    let (j, v) = outline(Path::rect(10., 10., 10., 6.), 2.0);
+    assert_eq!(v, [p(10., 10.), p(20., 10.), p(20., 16.), p(10., 16.), p(10., 10.), p(12., 10.)]);
+    let g: Vec<String> = j.gcode(&Machine::default(), p(0., 0.), 0).collect();
+    assert_eq!(g[3..], ["; Draw line", "M5", "M9", "M4S0", "G0X10Y10", "G1X20S300F6000", "Y16", "X10", "Y10", "X12", "S0", "M5", "G4P0.1", "M9"]);
+}
+
+#[test]
+fn overcut_follows_the_path_over_short_segments() {
+    let q = Path::new(vec![p(10., 10.), p(10.5, 10.), p(10.5, 10.5), p(20., 10.5), p(20., 20.), p(10., 20.)], true);
+    let (_, v) = outline(q, 2.0);
+    assert_eq!(v[6..], [p(10., 10.), p(10.5, 10.), p(10.5, 10.5), p(11.5, 10.5)]);
+}
+
+#[test]
+fn overcut_is_at_most_one_lap() {
+    let (_, v) = outline(Path::rect(10., 10., 0.5, 0.25), 2.0);
+    assert_eq!(v.len(), 9);
+    assert_eq!(v[..5], v[4..], "exactly the same lap again");
+}
+
+#[test]
+fn overcut_follows_a_curve() {
+    let (_, v) = outline(Path::ellipse(p(50., 50.), 5., 5.), 3.0);
+    let end = v.iter().skip(1).position(|q| *q == v[0]).unwrap() + 1;
+    let extra = &v[end..];
+    assert!(extra.len() > 3 && (length(extra) - 3.0).abs() < 0.001, "{}", length(extra));
+    assert!(extra.iter().all(|q| (q.dist(p(50., 50.)) - 5.0).abs() < 0.02));
+}
+
+#[test]
+fn no_overcut_on_open_paths_or_when_switched_off() {
+    let (_, v) = outline(Path::new(vec![p(10., 10.), p(20., 10.), p(20., 20.)], false), 2.0);
+    assert!((length(&v) - 20.0).abs() < 1e-6);
+    let (_, v) = outline(Path::rect(10., 10., 10., 6.), 0.0);
+    assert_eq!(v.len(), 5);
+    assert_eq!(v[0], v[4], "still closed");
+}
+
+#[test]
+fn passes_of_a_single_outline_run_into_each_other() {
+    let mut q = project(vec![vector(vec![Path::rect(10., 10., 10., 6.)], 4)]);
+    q.steps[3].passes = 3;
+    let j = build(&q, &Machine::default());
+    assert_eq!(j.moves.iter().filter(|m| m.is_rapid()).count(), 1);
+    assert!((burnt(&j) - 98.0).abs() < 0.01);
+}
+
+#[test]
+fn travel_is_dark_and_power_follows_the_machine_scale() {
+    for constant in [false, true] {
+        let mut q = project(vec![vector(vec![Path::rect(10., 10., 10., 6.), Path::rect(40., 10., 10., 6.)], 3), vector(vec![Path::rect(70., 10., 5., 5.)], 1)]);
+        (q.steps[2].power, q.constant_power) = (40.0, constant);
+        let m = Machine { s_max: 255.0, ..Default::default() };
+        let g: Vec<String> = build(&q, &m).gcode(&m, p(0., 0.), 0).collect();
+        let on = |c: &str| g.iter().any(|l| l.starts_with(c));
+        assert_eq!((on("M3"), on("M4")), (constant, !constant));
+        assert!(g.iter().any(|l| l.contains("S102")), "40 % of 255");
+        let (mut s, mut rapid, mut travels) = (0.0, false, 0);
+        for l in g.iter().filter(|l| !l.starts_with(';')) {
+            if let Some(i) = l.find('S') {
+                s = l[i + 1..].split(|c: char| !c.is_ascii_digit()).next().unwrap().parse().unwrap();
+            }
+            rapid = if l.starts_with("G0") { true } else if l.starts_with("G1") { false } else { rapid };
+            if rapid && l.contains(['X', 'Y']) {
+                travels += 1;
+                assert_eq!(s, 0.0, "{l}");
+            }
+        }
+        assert!(travels > 2);
+    }
 }

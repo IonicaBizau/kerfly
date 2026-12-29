@@ -1,0 +1,53 @@
+{
+  "name": "Daisy",
+  "about": "daisy marguerite flowers summer",
+  "stem": 0.012,
+  "twigs": 0,
+  "bunch": 5,
+  "along": [
+    {
+      "part": "flower",
+      "size": 0.19,
+      "width": 0.33,
+      "spacing": 0.24,
+      "side": "alternate",
+      "angle": 50,
+      "stalk": 0.05,
+      "from": 0.18,
+      "to": 0.94,
+      "count": 12,
+      "only": [
+        "corner",
+        "border",
+        "divider",
+        "wreath",
+        "laurel",
+        "heart",
+        "frame",
+        "sprig"
+      ]
+    },
+    {
+      "part": "leaf",
+      "size": 0.13,
+      "width": 0.34,
+      "spacing": 0.1,
+      "side": "alternate",
+      "angle": 42,
+      "bend": -0.4,
+      "from": 0.1,
+      "to": 0.9
+    }
+  ],
+  "tip": [
+    {
+      "part": "flower",
+      "size": 0.22,
+      "width": 0.33,
+      "spacing": 0.1,
+      "side": "alternate",
+      "angle": 40,
+      "count": 13
+    }
+  ]
+}

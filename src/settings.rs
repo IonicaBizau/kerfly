@@ -30,6 +30,25 @@ pub struct Settings {
     /// Size of the material that pieces are arranged on. Off: the whole bed.
     pub sheet_on: bool,
     pub sheet: (f64, f64),
+    /// Resizing keeps the proportions; holding Shift does the opposite.
+    pub keep_ratio: bool,
+    /// The place on the bed that coordinates are counted from, in mm from its front left corner. Only for reading and typing
+    /// them: the machine and its jobs always count from the corner.
+    pub zero: (f64, f64),
+    /// One of 3 x 3 points of the bed instead of `zero`: (0, 0) is front left, (1, 1) the centre. It follows the bed size.
+    pub origin: Option<(u8, u8)>,
+    /// The point of a drawing that its X and Y tell, and that stays in place when its size is typed. 3 x 3 as above.
+    pub measure: (u8, u8),
+    /// The point of the job that sits under the head with "At the laser".
+    pub anchor: (u8, u8),
+    /// Edges, middles, guides and equal gaps attract what is moved.
+    pub snap: bool,
+    /// Ask how it turned out after each job.
+    pub ask_quality: bool,
+    /// How earlier burns turned out, newest first.
+    pub tries: Vec<crate::quality::Try>,
+    /// How long finished burns took, newest first.
+    pub burns: Vec<crate::timing::Burn>,
 }
 
 impl Default for Settings {
@@ -47,6 +66,15 @@ impl Default for Settings {
             zoom: 1.0,
             sheet_on: false,
             sheet: (300.0, 200.0),
+            keep_ratio: true,
+            zero: (0.0, 0.0),
+            origin: None,
+            measure: (0, 0),
+            anchor: (0, 0),
+            snap: true,
+            ask_quality: true,
+            tries: vec![],
+            burns: vec![],
         }
     }
 }
@@ -75,7 +103,12 @@ impl Settings {
             Ok(mut s) => {
                 s.machine.sanitize();
                 s.memory.iter_mut().flat_map(|q| &mut q.steps).for_each(Step::sanitize);
+                s.burns.retain(|b| b.real.is_finite() && b.real > 0.0 && b.calc.iter().all(|c| c.is_finite() && *c >= 0.0) && b.calc.iter().sum::<f64>() > 0.0);
+                s.tries.iter_mut().for_each(|t| t.step.sanitize());
                 let side = |v: f64| if v.is_finite() { v.clamp(10.0, 5000.0) } else { 300.0 };
+                for a in [&mut s.measure, &mut s.anchor].into_iter().chain(&mut s.origin) {
+                    *a = (a.0.min(2), a.1.min(2));
+                }
                 s.sheet = (side(s.sheet.0), side(s.sheet.1));
                 s.zoom = if s.zoom.is_finite() { s.zoom.clamp(0.6, 2.0) } else { 1.0 };
                 s

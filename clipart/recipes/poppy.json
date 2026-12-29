@@ -1,0 +1,71 @@
+{
+  "name": "Poppy",
+  "about": "poppy flowers pods remembrance",
+  "stem": 0.011,
+  "twigs": 0,
+  "bunch": 5,
+  "along": [
+    {
+      "part": "flower",
+      "size": 0.2,
+      "width": 0.95,
+      "spacing": 0.27,
+      "side": "alternate",
+      "angle": 46,
+      "stalk": 0.06,
+      "from": 0.18,
+      "to": 0.92,
+      "count": 5,
+      "only": [
+        "corner",
+        "border",
+        "divider",
+        "wreath",
+        "laurel",
+        "heart",
+        "frame",
+        "sprig"
+      ]
+    },
+    {
+      "part": "lobed_leaf",
+      "size": 0.18,
+      "width": 0.4,
+      "spacing": 0.16,
+      "side": "alternate",
+      "angle": 40,
+      "bend": -0.3,
+      "from": 0.08,
+      "to": 0.9,
+      "count": 4
+    }
+  ],
+  "tip": [
+    {
+      "part": "flower",
+      "size": 0.23,
+      "width": 0.95,
+      "spacing": 0.1,
+      "side": "alternate",
+      "angle": 40,
+      "count": 5
+    },
+    {
+      "part": "pod",
+      "size": 0.13,
+      "width": 0.36,
+      "spacing": 0.1,
+      "side": "alternate",
+      "angle": 40
+    },
+    {
+      "part": "flower",
+      "size": 0.2,
+      "width": 0.95,
+      "spacing": 0.1,
+      "side": "alternate",
+      "angle": 40,
+      "count": 5
+    }
+  ]
+}

@@ -1,0 +1,31 @@
+{
+  "name": "Ivy",
+  "about": "ivy vine palm leaves climbing",
+  "stem": 0.013,
+  "twigs": 1,
+  "bunch": 3,
+  "along": [
+    {
+      "part": "palm_leaf",
+      "size": 0.17,
+      "width": 0.9,
+      "spacing": 0.12,
+      "side": "alternate",
+      "angle": 56,
+      "stalk": 0.03,
+      "from": 0.12,
+      "count": 5
+    }
+  ],
+  "tip": [
+    {
+      "part": "palm_leaf",
+      "size": 0.13,
+      "width": 0.9,
+      "spacing": 0.1,
+      "side": "alternate",
+      "angle": 40,
+      "count": 5
+    }
+  ]
+}

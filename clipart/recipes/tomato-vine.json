@@ -1,0 +1,42 @@
+{
+  "name": "Tomatoes on the vine",
+  "about": "tomato vine kitchen garden italian",
+  "stem": 0.014,
+  "twigs": 1,
+  "bunch": 3,
+  "along": [
+    {
+      "part": "berry",
+      "size": 0.13,
+      "width": 0.98,
+      "spacing": 0.17,
+      "side": "inner",
+      "angle": 74,
+      "stalk": 0.035,
+      "from": 0.15,
+      "to": 0.95
+    },
+    {
+      "part": "lobed_leaf",
+      "size": 0.19,
+      "width": 0.5,
+      "spacing": 0.2,
+      "side": "alternate",
+      "angle": 48,
+      "bend": -0.2,
+      "from": 0.12,
+      "count": 3
+    }
+  ],
+  "tip": [
+    {
+      "part": "lobed_leaf",
+      "size": 0.17,
+      "width": 0.5,
+      "spacing": 0.1,
+      "side": "alternate",
+      "angle": 40,
+      "count": 3
+    }
+  ]
+}

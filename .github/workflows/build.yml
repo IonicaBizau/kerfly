@@ -27,7 +27,7 @@ jobs:
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libfontconfig1-dev mesa-vulkan-drivers
       # The interface tests need a graphics adapter; the other tests run everywhere.
-      - run: cargo test --lib --test cam --test stream --test tools
+      - run: cargo test --lib --test cam --test clipart --test stream --test tools
       - if: runner.os == 'Linux'
         run: cargo test --test ui
       - run: cargo build --release --target ${{ matrix.target }}

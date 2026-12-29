@@ -1,0 +1,29 @@
+{
+  "name": "Basil",
+  "about": "basil herb kitchen italian pesto",
+  "stem": 0.014,
+  "twigs": 2,
+  "bunch": 3,
+  "along": [
+    {
+      "part": "round_leaf",
+      "size": 0.15,
+      "width": 0.66,
+      "spacing": 0.1,
+      "side": "both",
+      "angle": 50,
+      "bend": -0.2,
+      "from": 0.12
+    }
+  ],
+  "tip": [
+    {
+      "part": "round_leaf",
+      "size": 0.12,
+      "width": 0.66,
+      "spacing": 0.1,
+      "side": "alternate",
+      "angle": 40
+    }
+  ]
+}

@@ -1,9 +1,13 @@
 //! The application window.
 pub mod canvas;
 pub mod check;
+pub mod clips;
+pub use clips::Pick;
 pub mod gallery;
 mod pieces;
+pub mod quality;
 mod side;
+pub mod studio;
 pub mod theme;
 pub mod tests_tab;
 
@@ -52,6 +56,12 @@ pub enum Dialog {
     SavePreset(String),
     /// Ready-made designs.
     Designs,
+    Clipart,
+    /// Templates of the engraving designer.
+    Designer,
+    /// How a material turned out, and better settings for it.
+    Quality,
+    Licences,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -59,6 +69,8 @@ pub enum After {
     New,
     /// A new project with the design chosen in the gallery.
     Design,
+    /// A new project with the template chosen in the engraving designer.
+    Designer,
     Open,
     Load(PathBuf),
     Quit,
@@ -115,7 +127,8 @@ pub struct App {
     preview_wanted: Option<(usize, usize, usize)>,
     textures: HashMap<u64, Tex>,
     drag: Option<Drag>,
-    click_to_move: bool,
+    /// A click on the bed moves the laser head there.
+    pub click_to_move: bool,
     toasts: Vec<Toast>,
     file: Option<PathBuf>,
     clean: Project,
@@ -125,6 +138,8 @@ pub struct App {
     loading: usize,
     fonts: Vec<String>,
     jog_step: f64,
+    /// Bed coordinates typed in under Move laser.
+    pub target: P,
     console: String,
     ports: Vec<(String, String)>,
     ports_at: Option<Instant>,
@@ -142,11 +157,12 @@ pub struct App {
     /// Engraving can be moved without its piece.
     pub loose_engraving: bool,
     pub piece_gap: f64,
-    pub turn_pieces: bool,
+    pub turn_pieces: crate::nest::Turn,
+    /// Pieces are being fitted together in the background.
+    pub nesting: Option<pieces::Nesting>,
     /// Do pieces overlap? Worked out when asked, forgotten when the design changes.
     overlap: std::cell::Cell<Option<bool>>,
     /// Which corner of the job sits under the laser head, 0..=2 each way.
-    anchor: (u8, u8),
     pub tests: tests_tab::Tests,
     burn: Burn,
     crashes: Vec<Instant>,
@@ -154,6 +170,21 @@ pub struct App {
     themed: Option<(bool, f32)>,
     clipboard: Vec<Object>,
     pub gallery: gallery::Gallery,
+    pub clips: clips::Clips,
+    pub studio: studio::Studio,
+    /// "Show all" shows the artwork instead of the whole bed.
+    near_art: bool,
+    /// The design that is burning, until it is done
+    burnt: Option<quality::Burnt>,
+    /// A finished burn whose quality is asked for
+    pub ask: Option<quality::Burnt>,
+    pub review: Option<quality::Review>,
+    /// The running burn went from start to end at normal speed on a real machine, so its time can be learned from.
+    fair: bool,
+    /// It did not begin part-way.
+    whole: bool,
+    /// The last jobs that were looked at, and what recognises them
+    print: std::cell::RefCell<Vec<(std::sync::Weak<Job>, u64)>>,
 }
 
 impl App {
@@ -209,6 +240,7 @@ impl App {
             loading: 0,
             fonts: vec![],
             jog_step: 10.0,
+            target: p(0.0, 0.0),
             console: String::new(),
             ports: vec![],
             ports_at: None,
@@ -222,15 +254,24 @@ impl App {
             grid: (2, 1, 2.0),
             loose_engraving: false,
             piece_gap: 2.0,
-            turn_pieces: false,
+            turn_pieces: crate::nest::Turn::Half,
+            nesting: None,
             overlap: Default::default(),
-            anchor: (0, 0),
             burn: Burn::Design,
             crashes: vec![],
             quitting: false,
             themed: None,
             clipboard: vec![],
             gallery: Default::default(),
+            clips: Default::default(),
+            studio: Default::default(),
+            near_art: false,
+            burnt: None,
+            ask: None,
+            review: None,
+            fair: false,
+            whole: true,
+            print: Default::default(),
         }
     }
 
@@ -386,6 +427,11 @@ impl App {
                 // Closing an untouched design does not need a question.
                 self.clean = self.project.clone();
             }
+            After::Designer => {
+                self.after(After::New, ctx);
+                self.use_template();
+                self.clean = self.project.clone();
+            }
             After::Open => self.ask_open(ctx, true),
             After::Load(f) => self.load_project(&f),
             After::Quit => {
@@ -431,7 +477,7 @@ impl App {
     // ------------------------------------------------------------ editing
 
     pub fn add_text(&mut self) {
-        let spec = TextSpec { text: "Your text".into(), font: import::default_font(), size: 15.0, bold: false, italic: false };
+        let spec = TextSpec { text: "Your text".into(), font: import::default_font(), align: TextAlign::Middle, ..Default::default() };
         let subs = Arc::new(import::text(&spec));
         let mut o = Object::new("Text", self.project.step_for(OpKind::Engrave), Affine::IDENTITY, Shape::Text(spec, subs));
         self.center_new(&mut o);
@@ -456,7 +502,7 @@ impl App {
 
     pub fn delete_selected(&mut self) {
         let s = std::mem::take(&mut self.selection);
-        self.project.objects.retain(|o| !s.contains(&o.id));
+        self.project.objects.retain(|o| !s.contains(&o.id) || o.locked);
     }
 
     /// A copied piece is a piece of its own.
@@ -474,7 +520,9 @@ impl App {
         let (sheet, mut groups) = (self.sheets().0, HashMap::new());
         for mut o in src {
             self.new_group(&mut o, &mut groups);
-            (o.sheet, o.visible) = (sheet, true);
+            (o.sheet, o.visible, o.locked, o.part) = (sheet, true, false, false);
+            // Held copies would all end up in the same place.
+            o.pin = Default::default();
             o.xf = o.xf.then(Affine::translate(d.x, d.y));
             let id = self.project.add(o);
             self.selection.push(id);
@@ -492,7 +540,7 @@ impl App {
 
     pub fn transform_selected(&mut self, t: Affine) {
         let sel = self.selection.clone();
-        for o in self.project.objects.iter_mut().filter(|o| sel.contains(&o.id)) {
+        for o in self.project.objects.iter_mut().filter(|o| sel.contains(&o.id) && !o.locked) {
             let n = o.xf.then(t);
             if n.is_finite() && n.det().abs() > 1e-9 {
                 o.xf = n;
@@ -565,7 +613,7 @@ impl App {
             return;
         }
         if hit(cmd, Key::A) {
-            self.selection = self.project.objects.iter().filter(|o| o.visible).map(|o| o.id).collect();
+            self.selection = self.project.objects.iter().filter(|o| o.visible && !o.locked).map(|o| o.id).collect();
         }
         if hit(cmd, Key::D) {
             self.duplicate();
@@ -594,12 +642,20 @@ impl App {
         if hit(Modifiers::NONE, Key::F) {
             self.fit_view();
         }
+        if hit(Modifiers::NONE, Key::L) && !self.selection.is_empty() {
+            let ids = self.selection.clone();
+            let on = self.selected().iter().any(|o| !o.locked);
+            self.set_locked(&ids, on);
+        }
         for (k, x, y) in [(Key::ArrowLeft, -1., 0.), (Key::ArrowRight, 1., 0.), (Key::ArrowUp, 0., 1.), (Key::ArrowDown, 0., -1.)] {
             if hit(Modifiers::NONE, k) {
                 self.transform_selected(Affine::translate(x, y));
             }
             if hit(Modifiers::SHIFT, k) {
                 self.transform_selected(Affine::translate(x * 10.0, y * 10.0));
+            }
+            if hit(Modifiers::ALT, k) {
+                self.transform_selected(Affine::translate(x * 0.1, y * 0.1));
             }
         }
     }
@@ -611,12 +667,51 @@ impl App {
         self.settings.machine.to_machine(w)
     }
 
+    /// The place on the bed that coordinates are counted from.
+    pub fn zero(&self) -> P {
+        let ((x, y), m) = (self.settings.zero, &self.settings.machine);
+        if let Some(a) = self.settings.origin {
+            return point_of(&BBox::new(p(0.0, 0.0), p(m.bed_w, m.bed_h)), a);
+        }
+        if x.is_finite() && y.is_finite() { p(x.clamp(0.0, m.bed_w), y.clamp(0.0, m.bed_h)) } else { p(0.0, 0.0) }
+    }
+    /// From now on the head is at X 0, Y 0. The machine keeps its own zero in the corner, or it would no longer know the bed.
+    fn count_from_head(&mut self) {
+        let (q, m) = (self.head(), &self.settings.machine);
+        // Belts stop within a fraction of a millimetre, also at the edge.
+        if !BBox::new(p(-0.5, -0.5), p(m.bed_w + 0.5, m.bed_h + 0.5)).contains_pt(q) {
+            self.toast(WARN, "The head is outside the laser's work area, so its position cannot be right. Home it or correct the zero point first.");
+            return;
+        }
+        self.settings.zero = (q.x, q.y);
+        self.settings.origin = None;
+        self.target = self.zero();
+        self.toast(GOOD, "X 0, Y 0 is here now");
+    }
+    /// Which of the 3 x 3 points of the bed is X 0, Y 0, if it is one of them.
+    fn origin(&self) -> Option<(u8, u8)> {
+        self.settings.origin.or_else(|| (self.zero() == p(0.0, 0.0)).then_some((0, 0)))
+    }
+    /// Choose the place that coordinates are counted from. Nothing moves, and jobs burn where they are drawn.
+    fn origin_picker(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            let now = self.origin();
+            if let Some(a) = anchor_picker(ui, now, "Origin of the bed", "Click the corner, edge or centre of the bed that is X 0, Y 0. The rulers and all coordinates count from there. Nothing moves.") {
+                self.settings.origin = Some(a);
+            }
+            ui.vertical(|ui| {
+                ui.label(now.map_or("Where you set it", bed_point));
+                let z = self.zero();
+                small(ui, &format!("{:.1} mm from the left, {:.1} mm from the front", z.x, z.y));
+            });
+        });
+    }
+
     /// Offset from drawn position to burn position.
     pub fn shift(&self) -> P {
         match (self.settings.placement, self.job.burn) {
             (Placement::Head, Some(b)) => {
-                let a = p(b.min.x + b.w() * self.anchor.0 as f64 / 2.0, b.min.y + b.h() * self.anchor.1 as f64 / 2.0);
-                self.head() - a
+                self.head() - point_of(&b, self.settings.anchor)
             }
             _ => p(0.0, 0.0),
         }
@@ -631,6 +726,30 @@ impl App {
         let m = &self.settings.machine;
         let q = m.to_machine(q);
         self.laser.send(Cmd::Goto { x: q.x, y: q.y, feed: m.max_feed[0].min(m.max_feed[1]) * 0.8 });
+    }
+
+    /// The user points at a place: go there with the laser off, unless the machine is busy or not ready.
+    pub fn move_to(&mut self, q: P) {
+        let (on, state, busy, pointer) = {
+            let s = self.laser.view();
+            (s.connected(), s.state, s.busy(), s.pointer)
+        };
+        let m = &self.settings.machine;
+        if !on {
+            self.dialog = Dialog::Connect;
+        } else if busy {
+            self.toast(WARN, "The laser is working. Move the head when the job is finished.");
+        } else if !matches!(state, State::Idle | State::Jog) {
+            self.toast(WARN, "The laser is not ready to move. See Move laser on the right.");
+        } else if !BBox::new(p(0.0, 0.0), p(m.bed_w, m.bed_h)).contains_pt(q) {
+            self.toast(WARN, "That is outside the laser's work area.");
+        } else {
+            if pointer {
+                self.toggle_pointer(false);
+            }
+            self.target = q;
+            self.go_to(q);
+        }
     }
 
     pub fn connect(&mut self, t: Target) {
@@ -649,6 +768,9 @@ impl App {
             }
         };
         self.last_burn = Some(LastBurn { job: job.clone(), shift, label: label.clone(), park, z0 });
+        self.note_burn(&label, from);
+        self.whole = from == 0;
+        self.fair = from == 0 && !passing(&label) && !self.practising();
         // Forget the previous job first, or its "finished" would be taken for this one's.
         self.laser.view().progress = None;
         self.last_phase = None;
@@ -739,6 +861,9 @@ impl App {
         if self.planning && matches!(self.burn, Burn::Design) {
             v.push((true, "Still preparing the job…".into()));
         }
+        if self.nesting.is_some() && matches!(self.burn, Burn::Design) {
+            v.push((true, "The pieces are still being fitted together.".into()));
+        }
         if let Some(b) = job.burn {
             let bed = BBox::new(p(0.0, 0.0), p(m.bed_w, m.bed_h)).grow(0.05, 0.05);
             if !bed.contains(&b.translated(shift)) {
@@ -752,7 +877,12 @@ impl App {
         if s.laser_mode_off() {
             // Without it the head stops with the beam on at every change of power.
             let raster = job.events.iter().any(|e| matches!(&e.1, Event::Step { kind, .. } if kind.is_raster()));
-            v.push((raster, "Laser mode is switched off in your laser's settings. The beam would burn dark spots.".into()));
+            v.push((raster, "Laser mode is switched off in your laser's settings ($32 is not 1). The beam would burn dark spots.".into()));
+        } else if s.connected() && s.settings_rev > 0 && s.settings.get(&32) != Some(&1.0) {
+            v.push((false, "Your laser did not confirm that laser mode is on ($32=1). Without it the beam can stay on while the head stands still.".into()));
+        }
+        if !m.dynamic_power || (matches!(self.burn, Burn::Design) && self.project.constant_power) {
+            v.push((false, "Constant power (M3): if the head stalls or stops, the beam can stay on and start a fire. Never leave the laser alone.".into()));
         }
         if self.pieces_overlap() && matches!(self.burn, Burn::Design) {
             v.push((false, "Some pieces overlap and would be cut through. Move them apart first.".into()));
@@ -772,6 +902,15 @@ impl App {
             let mut s = self.laser.view();
             (s.settings_rev, s.notices.drain(..).collect::<Vec<_>>(), s.progress.as_ref().map(|q| (q.phase.clone(), q.label.clone())))
         };
+        if let (Some(b), Some((Phase::Running, _))) = (&mut self.burnt, &phase) {
+            b.over = self.laser.view().over;
+        }
+        if phase.as_ref().is_some_and(|q| q.0 == Phase::Running) {
+            let s = self.laser.view();
+            // The first reports may still tell what an earlier job was set to.
+            let begun = s.progress.as_ref().is_some_and(|q| q.started.elapsed() > Duration::from_secs(2));
+            self.fair &= !begun || matches!(s.over[0], 0 | 100);
+        }
         for n in notices {
             self.toast(WARN, n);
         }
@@ -785,13 +924,16 @@ impl App {
             let label = phase.map(|q| q.1).unwrap_or_default();
             match ph {
                 Some(Phase::Done) if !passing(&label) => {
+                    self.learn_time();
                     let (now, count) = self.sheets();
                     if label == "Design" && now + 1 < count {
                         self.toast(GOOD, format!("Sheet {} of {count} is finished. Put in the next one and switch to it under Pieces.", now + 1));
                     } else {
                         self.toast(GOOD, format!("{label} is finished"));
                     }
-                    if let Burn::Test { pass, .. } = &self.burn {
+                    if label == "Design" {
+                        self.ask_quality();
+                    } else if let Burn::Test { pass, .. } = &self.burn {
                         self.tests.finished(*pass);
                     }
                 }
@@ -874,9 +1016,12 @@ impl App {
         if self.tab == Tab::Design {
             Panel::left("tools").resizable(false).exact_size(76.0).frame(bar.inner_margin(Margin::symmetric(6, 8))).show(ui, |ui| self.palette(ui));
         }
+        self.project.hold();
         let side = bar.inner_margin(Margin::symmetric(10, 10));
         Panel::right("side").resizable(false).exact_size(332.0).frame(side).show(ui, |ui| {
             ui.set_width(312.0);
+            // Moving the head is needed all the time, so it never scrolls away.
+            Panel::bottom("move pad").resizable(false).frame(Frame::new().inner_margin(Margin { left: 0, right: 0, top: 8, bottom: 0 })).show(ui, |ui| self.move_pad(ui));
             if self.tab == Tab::Tests {
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| self.tests_side(ui));
             } else {
@@ -892,6 +1037,8 @@ impl App {
             Tab::Preview => self.preview_canvas(ui),
             Tab::Tests => self.tests_canvas(ui),
         });
+        self.project.hold();
+        self.quality_question(&ctx);
         self.dialogs(&ctx);
         self.show_toasts(&ctx);
         self.housekeeping(&ctx);
@@ -905,6 +1052,7 @@ impl App {
                 Err(e) => self.toast(BAD, format!("{name}: {e}")),
             }
         }
+        self.receive_nest(ctx);
         while let Ok(o) = self.planner.rx.try_recv() {
             match o {
                 Out::Planned(g, j) if g == self.plan_id => {
@@ -962,6 +1110,7 @@ impl App {
         }
         if idle && self.project != self.committed {
             self.tidy_sheets();
+            self.fit_clips();
             self.learn();
             // A typed word or a series of nudges is one step to undo, not twenty.
             let arrows = [Key::ArrowLeft, Key::ArrowRight, Key::ArrowUp, Key::ArrowDown];
@@ -1074,6 +1223,12 @@ impl App {
         if tool(ui, Icon::Designs, "Designs", "Start from a ready-made design") {
             self.open_gallery();
         }
+        if tool(ui, Icon::Designer, "Designer", "Design an engraving: templates, quotes, borders, and an area of an exact size") {
+            self.open_studio();
+        }
+        if tool(ui, Icon::Clipart, "Clipart", "Add a line drawing: corners, wreaths, flowers, animals…") {
+            self.dialog = Dialog::Clipart;
+        }
         if tool(ui, Icon::Text, "Text", "Add text") {
             self.add_text();
         }
@@ -1084,6 +1239,14 @@ impl App {
             self.add_shape(Path::ellipse(p(20.0, 20.0), 20.0, 20.0), "Circle");
         }
         ui.separator();
+        let tip = "Click on the bed and the laser head goes there, with the laser off";
+        if ui.add(Btn { icon: Some(Icon::Dot), text: "Move to", tip, size: vec2(64.0, 54.0), fill: None, on: self.click_to_move, stacked: true }).clicked() {
+            self.click_to_move = !self.click_to_move;
+            if self.click_to_move {
+                self.selection.clear();
+                self.side = SideTab::Move;
+            }
+        }
         if tool(ui, Icon::Fit, "Show all", "Show the whole bed (F)") {
             self.fit_view();
         }
@@ -1095,6 +1258,33 @@ impl App {
             Some(q) if q.active() || (!matches!(q.phase, Phase::Done) && self.last_burn.is_some() && !passing(&q.label)) => self.progress_bar(ui, q),
             _ => self.start_bar(ui),
         }
+    }
+
+    pub(super) fn practising(&self) -> bool {
+        matches!(&self.laser.view().conn, Conn::On(n) if n.starts_with("Practice"))
+    }
+
+    /// The burn is done: keep how long it took.
+    fn learn_time(&mut self) {
+        let worked = self.laser.view().progress.as_ref().map(|q| q.worked().as_secs_f64());
+        if let (true, Some(b), Some(t)) = (std::mem::take(&mut self.fair), &self.last_burn, worked) {
+            crate::timing::remember(&mut self.settings.burns, &b.job, t);
+        }
+    }
+
+    /// How long a job will take, by what earlier burns took.
+    pub fn time_for(&self, job: &Arc<Job>) -> crate::timing::Estimate {
+        let mut known = self.print.borrow_mut();
+        let print = match known.iter().find(|q| std::ptr::eq(q.0.as_ptr(), Arc::as_ptr(job))) {
+            Some(q) => q.1,
+            None => {
+                let v = crate::timing::print(job);
+                known.insert(0, (Arc::downgrade(job), v));
+                known.truncate(4);
+                v
+            }
+        };
+        crate::timing::estimate(&self.settings.burns, job, print)
     }
 
     fn progress_bar(&mut self, ui: &mut Ui, q: crate::grbl::Progress) {
@@ -1115,7 +1305,12 @@ impl App {
                 ui.set_width(230.0);
                 ui.spacing_mut().item_spacing.y = 2.0;
                 ui.label(RichText::new(head).strong());
-                let left = job.as_ref().map(|j| j.seconds * (1.0 - frac)).filter(|_| q.active());
+                let left = job.as_ref().filter(|_| q.active()).map(|j| {
+                    let total = self.time_for(j).seconds;
+                    // A burn that continues an earlier one has no pace of its own yet.
+                    let worked = if self.whole { q.worked().as_secs_f64() } else { j.time_at(q.index) * total / j.seconds.max(1e-9) };
+                    crate::timing::left((j.time_at(q.index), j.seconds), total, worked)
+                });
                 small(ui, &match left {
                     Some(s) => format!("{:.0} %, about {} left", frac * 100.0, duration(s)),
                     None => format!("{:.0} % done", frac * 100.0),
@@ -1197,8 +1392,14 @@ impl App {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 match job.burn {
                     Some(b) => {
-                        ui.label(RichText::new(format!("About {}", duration(job.seconds))).strong());
-                        small(ui, &format!("{:.0} × {:.0} mm", b.w(), b.h()));
+                        let e = self.time_for(&job);
+                        let (how, tip) = match e.source {
+                            crate::timing::Source::Calculated => ("", "Calculated from the speeds. After the first burns, Kerfly knows how long your laser really takes.".to_string()),
+                            crate::timing::Source::Same(n) => (", timed before", format!("You burnt exactly this {}. This is how long it took then.", if n == 1 { "once before".into() } else { format!("{n} times or more") })),
+                            crate::timing::Source::Others(n) => (", learned", format!("Learned from your last {n} burn{}. Once you have burnt this design, its own time is used.", if n == 1 { "" } else { "s" })),
+                        };
+                        ui.label(RichText::new(format!("About {}", duration(e.seconds))).strong()).on_hover_text(&tip);
+                        small(ui, &format!("{:.0} × {:.0} mm{}", b.w(), b.h(), if wide { how } else { "" }));
                     }
                     None => {
                         ui.label(RichText::new("Nothing to burn yet").strong());
@@ -1218,7 +1419,10 @@ impl App {
                     ]);
                 });
                 if self.settings.placement == Placement::Head {
-                    anchor_picker(ui, &mut self.anchor);
+                    let now = Some(self.settings.anchor);
+                    if let Some(a) = anchor_picker(ui, now, "Job corner at the laser", "Which point of the job sits exactly under the laser head") {
+                        self.settings.anchor = a;
+                    }
                 }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1255,10 +1459,11 @@ impl App {
         if live.is_none() {
             Panel::bottom("timeline").frame(Frame::new().fill(ui.visuals().panel_fill).inner_margin(Margin::symmetric(14, 8))).show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(duration(job.seconds * self.preview_at));
+                    let total = self.time_for(&job).seconds;
+                    ui.label(duration(total * self.preview_at));
                     ui.spacing_mut().slider_width = (ui.available_width() - 90.0).max(60.0);
                     ui.add(egui::Slider::new(&mut self.preview_at, 0.0..=1.0).show_value(false)).on_hover_text("Drag to see the order in which things are burnt");
-                    ui.label(duration(job.seconds));
+                    ui.label(duration(total));
                 });
             });
         }
@@ -1297,7 +1502,7 @@ impl App {
     }
 
     pub fn empty_state(&mut self, ui: &mut Ui, rect: egui::Rect) {
-        let r = egui::Rect::from_center_size(rect.center(), vec2(330.0, 232.0));
+        let r = egui::Rect::from_center_size(rect.center(), vec2(330.0, 274.0));
         ui.painter().rect_filled(r, 14.0, ui.visuals().window_fill);
         ui.painter().rect_stroke(r, 14.0, Stroke::new(1.0, Color32::from_gray(200)), egui::StrokeKind::Inside);
         let mut c = ui.new_child(egui::UiBuilder::new().max_rect(r.shrink(18.0)).layout(Layout::top_down(Align::Center)));
@@ -1311,6 +1516,10 @@ impl App {
         c.add_space(4.0);
         if c.add(Btn { fill: None, ..big_btn(Icon::Designs, "Ready-made designs", ACCENT).size(180.0, 38.0) }).clicked() {
             self.open_gallery();
+        }
+        c.add_space(2.0);
+        if c.add(Btn { fill: None, ..big_btn(Icon::Designer, "Engraving designer", ACCENT).size(180.0, 38.0) }).clicked() {
+            self.open_studio();
         }
         c.add_space(2.0);
         if c.button("Add some text").clicked() {
@@ -1328,9 +1537,13 @@ impl App {
         let frame = Frame::new().fill(ctx.global_style().visuals.window_fill).corner_radius(14).inner_margin(Margin::same(20));
         let r = Modal::new(egui::Id::unique("dialog")).frame(frame).show(ctx, |ui| {
             let wide = (ctx.content_rect().width() - 80.0).clamp(560.0, 980.0);
-            ui.set_width(if d == Dialog::Designs { wide } else { 440.0 });
+            ui.set_width(if matches!(d, Dialog::Designs | Dialog::Clipart | Dialog::Designer) { wide } else { 440.0 });
             match d {
                 Dialog::Designs => self.gallery_dialog(ui, ctx),
+                Dialog::Clipart => self.clips_dialog(ui, ctx),
+                Dialog::Designer => self.studio_dialog(ui, ctx),
+                Dialog::Quality => self.quality_dialog(ui),
+                Dialog::Licences => self.licences(ui),
                 Dialog::Welcome => self.welcome(ui),
                 Dialog::Connect => self.connect_dialog(ui),
                 Dialog::Start => self.start_dialog(ui),
@@ -1543,6 +1756,10 @@ impl App {
             },
         };
         title(ui, "Ready to burn?");
+        if matches!(self.burn, Burn::Design) {
+            ui.checkbox(&mut self.project.constant_power, "Constant power for this job (M3)")
+                .on_hover_text("Normally off: the power then follows the real speed (M4), which keeps corners clean.");
+        }
         let checks = self.checks(&job, shift, on_bed);
         let blocked = checks.iter().any(|c| c.0);
         for (stop, t) in &checks {
@@ -1560,7 +1777,7 @@ impl App {
                 self.laser.send(Cmd::Line(g));
             }
         }
-        ui.label(format!("This takes about {}.", duration(job.seconds)));
+        ui.label(format!("This takes about {}.", duration(self.time_for(&job).seconds)));
         for t in ["Goggles on, for everyone in the room", "Material lies flat and the laser is focused", "Air can escape, and you stay nearby until it is done"] {
             ui.horizontal(|ui| {
                 let (r, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
@@ -1633,6 +1850,34 @@ impl App {
         });
     }
 
+    fn licences(&mut self, ui: &mut Ui) {
+        const PARTS: [(&str, &str); 4] = [
+            ("Kerfly", include_str!("../../LICENSE")),
+            ("Icons and logos", include_str!("../../clipart/ICONS-LICENSE.txt")),
+            ("Fonts", include_str!("../../assets/fonts/LICENSES.txt")),
+            ("Libraries", include_str!("../../assets/LIBRARIES.txt")),
+        ];
+        title(ui, "Licences");
+        let tall = (ui.ctx().content_rect().height() - 190.0).clamp(120.0, 460.0);
+        egui::ScrollArea::vertical().max_height(tall).auto_shrink([false, false]).show(ui, |ui| {
+            for (n, t) in PARTS {
+                egui::CollapsingHeader::new(n).show(ui, |ui| {
+                    // The texts are long: only the lines in sight are laid out.
+                    let lines: Vec<&str> = t.lines().collect();
+                    let high = ui.text_style_height(&egui::TextStyle::Small);
+                    egui::ScrollArea::both().id_salt(n).max_height(tall - 40.0).show_rows(ui, high, lines.len(), |ui, seen| {
+                        for l in &lines[seen] {
+                            ui.add(egui::Label::new(RichText::new(*l).small()).extend());
+                        }
+                    });
+                });
+            }
+        });
+        if ui.button("Close").clicked() {
+            self.dialog = Dialog::Setup;
+        }
+    }
+
     fn setup_dialog(&mut self, ui: &mut Ui) {
         title(ui, "Settings");
         let tall = (ui.ctx().content_rect().height() - 190.0).clamp(120.0, 460.0);
@@ -1676,6 +1921,7 @@ impl App {
             ui.separator();
             ui.strong("Program");
             ui.checkbox(&mut self.settings.dark, "Dark colours");
+            ui.checkbox(&mut self.settings.ask_quality, "Ask how it turned out after each job");
             ui.checkbox(&mut self.settings.mm_per_sec, "Show speeds in mm/s instead of mm/min");
             row(ui, "Text size", "", |ui| {
                 for (z, n) in [(0.85, "Small"), (1.0, "Normal"), (1.2, "Large"), (1.45, "Huge")] {
@@ -1686,7 +1932,11 @@ impl App {
                 if ui.add_enabled(!self.job.is_empty(), egui::Button::new("Export G-code…")).clicked() {
                     self.export_gcode();
                 }
+                if ui.button("Licences").on_hover_text("Of Kerfly and of the fonts, icons and libraries in it").clicked() {
+                    self.dialog = Dialog::Licences;
+                }
             });
+            small(ui, &format!("Kerfly {}", env!("CARGO_PKG_VERSION")));
         });
         if ui.add(Btn { icon: None, ..big_btn(Icon::Gear, "Done", GOOD) }).clicked() {
             self.dialog = Dialog::None;
@@ -1740,24 +1990,44 @@ fn pill(ui: &mut Ui, color: Color32, text: &str) -> egui::Response {
     resp
 }
 
-/// 3 × 3 dots: which point of the job sits under the head.
-fn anchor_picker(ui: &mut Ui, a: &mut (u8, u8)) {
+/// One of the 3 x 3 points of a box: (0, 0) is front left, (1, 1) the centre.
+fn point_of(b: &BBox, a: (u8, u8)) -> P {
+    p(b.min.x + b.w() * a.0 as f64 / 2.0, b.min.y + b.h() * a.1 as f64 / 2.0)
+}
+fn bed_point(a: (u8, u8)) -> &'static str {
+    match a {
+        (0, 0) => "Front left corner",
+        (1, 0) => "Middle of the front edge",
+        (_, 0) => "Front right corner",
+        (0, 1) => "Middle of the left edge",
+        (1, 1) => "Centre of the bed",
+        (_, 1) => "Middle of the right edge",
+        (0, _) => "Back left corner",
+        (1, _) => "Middle of the back edge",
+        _ => "Back right corner",
+    }
+}
+
+/// 3 × 3 dots to choose a point of a box. Returns the one that was clicked.
+fn anchor_picker(ui: &mut Ui, now: Option<(u8, u8)>, name: &str, tip: &str) -> Option<(u8, u8)> {
+    let mut new = None;
     let (r, resp) = ui.allocate_exact_size(Vec2::splat(38.0), Sense::click());
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Job corner at the laser"));
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
     let at = |x: u8, y: u8| pos2(r.left() + 7.0 + x as f32 * 12.0, r.bottom() - 7.0 - y as f32 * 12.0);
     let pt = ui.painter();
     pt.rect_stroke(r.shrink(6.0), 2.0, Stroke::new(1.0, Color32::GRAY), egui::StrokeKind::Middle);
     for x in 0..3 {
         for y in 0..3 {
-            let on = *a == (x, y);
+            let on = now == Some((x, y));
             pt.circle_filled(at(x, y), if on { 5.0 } else { 2.5 }, if on { ACCENT } else { Color32::GRAY });
         }
     }
     if let (true, Some(q)) = (resp.clicked(), resp.interact_pointer_pos()) {
         let f = |v: f32| (v / 12.0).round().clamp(0.0, 2.0) as u8;
-        *a = (f(q.x - r.left() - 7.0), f(r.bottom() - 7.0 - q.y));
+        new = Some((f(q.x - r.left() - 7.0), f(r.bottom() - 7.0 - q.y)));
     }
-    resp.on_hover_text("Which point of the job sits exactly under the laser head");
+    resp.on_hover_text(tip);
+    new
 }
 
 impl eframe::App for App {

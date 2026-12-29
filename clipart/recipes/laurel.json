@@ -1,0 +1,40 @@
+{
+  "name": "Laurel",
+  "about": "bay leaf laurel victory berries",
+  "stem": 0.016,
+  "twigs": 2,
+  "bunch": 3,
+  "along": [
+    {
+      "part": "berry",
+      "size": 0.05,
+      "width": 0.95,
+      "spacing": 0.17,
+      "side": "inner",
+      "angle": 62,
+      "stalk": 0.02,
+      "from": 0.2,
+      "to": 0.85
+    },
+    {
+      "part": "leaf",
+      "size": 0.16,
+      "width": 0.36,
+      "spacing": 0.075,
+      "side": "both",
+      "angle": 34,
+      "bend": -0.3,
+      "from": 0.12
+    }
+  ],
+  "tip": [
+    {
+      "part": "leaf",
+      "size": 0.15,
+      "width": 0.36,
+      "spacing": 0.1,
+      "side": "alternate",
+      "angle": 40
+    }
+  ]
+}

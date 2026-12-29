@@ -17,16 +17,99 @@ pub struct Imported {
 const MAX_SIDE: u32 = 6000;
 const MM_PER_PX: f64 = 25.4 / 96.0;
 
+/// The lettering of the engraving designer. Its licences are in `assets/fonts/LICENSES.txt`.
+const BUILT_IN: &[&[u8]] = &[
+    include_bytes!("../assets/fonts/arimo-400-italic.ttf"),
+    include_bytes!("../assets/fonts/arimo-400-normal.ttf"),
+    include_bytes!("../assets/fonts/arimo-700-italic.ttf"),
+    include_bytes!("../assets/fonts/arimo-700-normal.ttf"),
+    include_bytes!("../assets/fonts/caveat-400-normal.ttf"),
+    include_bytes!("../assets/fonts/caveat-700-normal.ttf"),
+    include_bytes!("../assets/fonts/cinzel-400-normal.ttf"),
+    include_bytes!("../assets/fonts/cinzel-700-normal.ttf"),
+    include_bytes!("../assets/fonts/cormorant-garamond-400-italic.ttf"),
+    include_bytes!("../assets/fonts/cormorant-garamond-400-normal.ttf"),
+    include_bytes!("../assets/fonts/cormorant-garamond-700-italic.ttf"),
+    include_bytes!("../assets/fonts/cormorant-garamond-700-normal.ttf"),
+    include_bytes!("../assets/fonts/cousine-400-italic.ttf"),
+    include_bytes!("../assets/fonts/cousine-400-normal.ttf"),
+    include_bytes!("../assets/fonts/cousine-700-italic.ttf"),
+    include_bytes!("../assets/fonts/cousine-700-normal.ttf"),
+    include_bytes!("../assets/fonts/dancing-script-400-normal.ttf"),
+    include_bytes!("../assets/fonts/dancing-script-700-normal.ttf"),
+    include_bytes!("../assets/fonts/fira-sans-400-italic.ttf"),
+    include_bytes!("../assets/fonts/fira-sans-400-normal.ttf"),
+    include_bytes!("../assets/fonts/fira-sans-700-italic.ttf"),
+    include_bytes!("../assets/fonts/fira-sans-700-normal.ttf"),
+    include_bytes!("../assets/fonts/gentium-book-plus-400-italic.ttf"),
+    include_bytes!("../assets/fonts/gentium-book-plus-400-normal.ttf"),
+    include_bytes!("../assets/fonts/gentium-book-plus-700-italic.ttf"),
+    include_bytes!("../assets/fonts/gentium-book-plus-700-normal.ttf"),
+    include_bytes!("../assets/fonts/great-vibes-400-normal.ttf"),
+    include_bytes!("../assets/fonts/lato-400-italic.ttf"),
+    include_bytes!("../assets/fonts/lato-400-normal.ttf"),
+    include_bytes!("../assets/fonts/lato-700-italic.ttf"),
+    include_bytes!("../assets/fonts/lato-700-normal.ttf"),
+    include_bytes!("../assets/fonts/libre-baskerville-400-italic.ttf"),
+    include_bytes!("../assets/fonts/libre-baskerville-400-normal.ttf"),
+    include_bytes!("../assets/fonts/libre-baskerville-700-italic.ttf"),
+    include_bytes!("../assets/fonts/libre-baskerville-700-normal.ttf"),
+    include_bytes!("../assets/fonts/montserrat-400-italic.ttf"),
+    include_bytes!("../assets/fonts/montserrat-400-normal.ttf"),
+    include_bytes!("../assets/fonts/montserrat-700-italic.ttf"),
+    include_bytes!("../assets/fonts/montserrat-700-normal.ttf"),
+    include_bytes!("../assets/fonts/noto-sans-symbols-2-400-normal.ttf"),
+    include_bytes!("../assets/fonts/nunito-400-italic.ttf"),
+    include_bytes!("../assets/fonts/nunito-400-normal.ttf"),
+    include_bytes!("../assets/fonts/nunito-700-italic.ttf"),
+    include_bytes!("../assets/fonts/nunito-700-normal.ttf"),
+    include_bytes!("../assets/fonts/pacifico-400-normal.ttf"),
+    include_bytes!("../assets/fonts/playfair-display-400-italic.ttf"),
+    include_bytes!("../assets/fonts/playfair-display-400-normal.ttf"),
+    include_bytes!("../assets/fonts/playfair-display-700-italic.ttf"),
+    include_bytes!("../assets/fonts/playfair-display-700-normal.ttf"),
+    include_bytes!("../assets/fonts/roboto-slab-400-normal.ttf"),
+    include_bytes!("../assets/fonts/roboto-slab-700-normal.ttf"),
+    include_bytes!("../assets/fonts/saira-stencil-one-400-normal.ttf"),
+    include_bytes!("../assets/fonts/tinos-400-italic.ttf"),
+    include_bytes!("../assets/fonts/tinos-400-normal.ttf"),
+    include_bytes!("../assets/fonts/tinos-700-italic.ttf"),
+    include_bytes!("../assets/fonts/tinos-700-normal.ttf"),
+];
+/// The built-in fonts carry this in front of their name, so that they never get mixed up with installed ones.
+const OURS: &str = "Form and Fold ";
+
+/// What a font is called in lists.
+pub fn font_label(family: &str) -> &str {
+    match family.strip_prefix(OURS) {
+        Some("Georgia") => "Libre Baskerville",
+        Some("Times New Roman") => "Tinos",
+        Some("Palatino") => "Gentium Book",
+        Some("Baskerville") => "Cormorant Garamond",
+        Some("Arial") => "Arimo",
+        Some("Trebuchet MS") => "Lato",
+        Some("Verdana") => "Fira Sans",
+        Some("Courier New") => "Cousine",
+        Some("Workshop Symbols") => "Symbols",
+        Some(n) => n,
+        None => family,
+    }
+}
+
 static FONTS: LazyLock<Arc<fontdb::Database>> = LazyLock::new(|| {
     let mut db = fontdb::Database::new();
     db.load_system_fonts();
+    for f in BUILT_IN {
+        db.load_font_source(fontdb::Source::Binary(Arc::new(*f)));
+    }
     Arc::new(db)
 });
 
 pub fn font_families() -> Vec<String> {
     let mut v: Vec<String> =
         FONTS.faces().filter_map(|f| f.families.first().map(|n| n.0.clone())).filter(|n| !n.starts_with('.')).collect();
-    v.sort_by_key(|s| s.to_lowercase());
+    // The built-in fonts come first: designs made with them look the same on every computer.
+    v.sort_by_key(|s| (!s.starts_with(OURS), font_label(s).to_lowercase()));
     v.dedup();
     v
 }
@@ -276,14 +359,23 @@ fn walk(g: &usvg::Group, w: &mut SvgWalk) {
     }
 }
 
-fn parse_svg(data: &[u8], dir: Option<&std::path::Path>) -> Result<SvgWalk, String> {
+fn parse_tree(data: &[u8], dir: Option<&std::path::Path>) -> Result<usvg::Tree, String> {
     let fonts = usvg::FontdbResolver::new(|| FONTS.clone());
     let opt = usvg::Options { resources_dir: dir.map(|d| d.to_path_buf()), font_family: default_font_cached(), ..Default::default() };
     let res = usvg::Resolvers { font: &fonts, ..Default::default() };
-    let tree = usvg::Tree::from_data(data, &opt, &res).map_err(|e| format!("This SVG could not be read ({e})"))?;
+    usvg::Tree::from_data(data, &opt, &res).map_err(|e| format!("This SVG could not be read ({e})"))
+}
+
+fn parse_svg(data: &[u8], dir: Option<&std::path::Path>) -> Result<SvgWalk, String> {
+    let tree = parse_tree(data, dir)?;
     let mut w = SvgWalk { h: tree.size().height() as f64 * MM_PER_PX, ..Default::default() };
     walk(tree.root(), &mut w);
     Ok(w)
+}
+
+/// The filled shapes of an SVG, in mm.
+pub fn filled(svg: &str) -> Vec<Sub> {
+    parse_svg(svg.as_bytes(), None).map(|w| w.fills).unwrap_or_default()
 }
 
 fn default_font_cached() -> String {
@@ -398,26 +490,67 @@ fn finish(mut objects: Vec<(OpKind, Object)>, notes: Vec<String>) -> Result<Impo
     Ok(Imported { objects, notes, summary: None })
 }
 
-/// Turn text into outlines. Baseline of the first line sits at y = 0.
+/// Turn text into outlines. The baseline of the first line sits at y = 0, and x = 0 is where the text is aligned.
+/// Bent text is wrapped around a circle, and its lines keep their distance.
 pub fn text(t: &TextSpec) -> Vec<Sub> {
     let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;");
     let px = t.size / MM_PER_PX;
-    let lines: String = t
-        .text
-        .lines()
-        .enumerate()
-        .map(|(i, l)| {
-            let l: String = l.chars().filter(|c| !c.is_control()).collect();
-            format!(r#"<text x="0" y="{}" xml:space="preserve">{}</text>"#, 1000.0 + i as f64 * px * 1.25, esc(&l))
-        })
-        .collect();
-    let doc = format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="1000"><g font-family="{}" font-size="{px}" font-weight="{}" font-style="{}">{lines}</g></svg>"#,
-        esc(&t.font),
-        if t.bold { "bold" } else { "normal" },
-        if t.italic { "italic" } else { "normal" }
-    );
-    parse_svg(doc.as_bytes(), None).map(|w| w.fills).unwrap_or_default()
+    let step = px * t.leading;
+    let lines: Vec<String> = t.text.lines().map(|l| esc(&l.chars().filter(|c| !c.is_control()).collect::<String>())).collect();
+    let anchor = match t.align {
+        TextAlign::Left => "start",
+        TextAlign::Middle => "middle",
+        TextAlign::Right => "end",
+    };
+    let doc = |body: String| {
+        format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1000" height="1000"><g font-family="{}" font-size="{px}" font-weight="{}" font-style="{}" text-anchor="{anchor}"{}>{body}</g></svg>"#,
+            esc(&t.font),
+            if t.bold { "bold" } else { "normal" },
+            if t.italic { "italic" } else { "normal" },
+            if t.spacing == 0.0 { String::new() } else { format!(r#" letter-spacing="{}""#, px * t.spacing) }
+        )
+    };
+    let straight = doc(lines.iter().enumerate().map(|(i, l)| format!(r#"<text x="0" y="{}" xml:space="preserve">{l}</text>"#, 1000.0 + i as f64 * step)).collect());
+    if t.arc.abs() < 1.0 {
+        return filled(&straight);
+    }
+    let sweep = t.arc.abs().to_radians().min(std::f64::consts::TAU);
+    let wide = line_widths(&straight).into_iter().fold(px * 0.5, f64::max);
+    let (r, up) = (wide / sweep, t.arc > 0.0);
+    let middle = 1000.0 + (lines.len().max(1) - 1) as f64 * step / 2.0;
+    // As on the Engraving Designer page, the middle of the text gives way a little; its templates count on that.
+    let sag = r * (1.0 - (sweep.min(std::f64::consts::PI) / 2.0).cos()) / 2.0;
+    let c = if up { middle + r } else { middle - r };
+    let body = lines.iter().enumerate().map(|(i, l)| {
+        let base = 1000.0 + i as f64 * step;
+        let (q, cy) = if up { ((c - base).max(px * 0.3), c + sag) } else { ((base - c).max(px * 0.3), c - sag) };
+        // A full circle that starts opposite the middle of the text
+        let (from, to, way) = if up { (cy + q, cy - q, 1) } else { (cy - q, cy + q, 0) };
+        format!(
+            r##"<path id="p{i}" fill="none" d="M0 {from}A{q} {q} 0 1 {way} 0 {to}A{q} {q} 0 1 {way} 0 {from}"/><text xml:space="preserve"><textPath xlink:href="#p{i}" startOffset="{}">{l}</textPath></text>"##,
+            q * std::f64::consts::PI
+        )
+    });
+    filled(&doc(body.collect()))
+}
+
+/// How wide each line of a text is set, in pixels.
+fn line_widths(svg: &str) -> Vec<f64> {
+    fn walk(g: &usvg::Group, out: &mut Vec<f64>) {
+        for n in g.children() {
+            match n {
+                usvg::Node::Group(g) => walk(g, out),
+                usvg::Node::Text(t) => out.push(t.bounding_box().width() as f64),
+                _ => {}
+            }
+        }
+    }
+    let mut out = vec![];
+    if let Ok(t) = parse_tree(svg.as_bytes(), None) {
+        walk(t.root(), &mut out);
+    }
+    out
 }
 
 // ---------------------------------------------------------------- DXF

@@ -1,0 +1,42 @@
+{
+  "name": "Oak",
+  "about": "oak acorns leaves autumn strength",
+  "stem": 0.02,
+  "twigs": 1,
+  "bunch": 3,
+  "along": [
+    {
+      "part": "acorn",
+      "size": 0.13,
+      "width": 0.62,
+      "spacing": 0.27,
+      "side": "inner",
+      "angle": 72,
+      "stalk": 0.03,
+      "from": 0.24,
+      "to": 0.95
+    },
+    {
+      "part": "lobed_leaf",
+      "size": 0.23,
+      "width": 0.52,
+      "spacing": 0.13,
+      "side": "alternate",
+      "angle": 46,
+      "bend": -0.3,
+      "from": 0.2,
+      "count": 4
+    }
+  ],
+  "tip": [
+    {
+      "part": "lobed_leaf",
+      "size": 0.22,
+      "width": 0.52,
+      "spacing": 0.1,
+      "side": "alternate",
+      "angle": 40,
+      "count": 4
+    }
+  ]
+}

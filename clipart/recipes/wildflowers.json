@@ -1,0 +1,71 @@
+{
+  "name": "Wildflowers",
+  "about": "wildflowers meadow daisies grasses summer",
+  "stem": 0.012,
+  "twigs": 0,
+  "bunch": 7,
+  "along": [
+    {
+      "part": "flower",
+      "size": 0.18,
+      "width": 0.62,
+      "spacing": 0.25,
+      "side": "alternate",
+      "angle": 48,
+      "stalk": 0.05,
+      "from": 0.15,
+      "to": 0.92,
+      "count": 6,
+      "only": [
+        "corner",
+        "border",
+        "divider",
+        "wreath",
+        "laurel",
+        "heart",
+        "frame",
+        "sprig"
+      ]
+    },
+    {
+      "part": "leaf",
+      "size": 0.13,
+      "width": 0.32,
+      "spacing": 0.12,
+      "side": "alternate",
+      "angle": 38,
+      "bend": -0.4,
+      "from": 0.12,
+      "to": 0.85
+    }
+  ],
+  "tip": [
+    {
+      "part": "flower",
+      "size": 0.22,
+      "width": 0.34,
+      "spacing": 0.1,
+      "side": "alternate",
+      "angle": 40,
+      "count": 12
+    },
+    {
+      "part": "bud_spike",
+      "size": 0.22,
+      "width": 0.33,
+      "spacing": 0.1,
+      "side": "alternate",
+      "angle": 40,
+      "count": 6
+    },
+    {
+      "part": "flower",
+      "size": 0.2,
+      "width": 0.7,
+      "spacing": 0.1,
+      "side": "alternate",
+      "angle": 40,
+      "count": 5
+    }
+  ]
+}

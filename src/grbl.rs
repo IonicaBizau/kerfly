@@ -93,12 +93,28 @@ pub struct Progress {
     pub total: usize,
     pub started: Instant,
     pub finished: Option<Instant>,
+    /// Time spent in pauses that are over, and since when it is paused now
+    pub paused: (Duration, Option<Instant>),
     pub shift: P,
 }
 
 impl Progress {
     pub fn active(&self) -> bool {
         matches!(self.phase, Phase::Running | Phase::Paused | Phase::Stopping)
+    }
+    /// Time at work, without pauses
+    pub fn worked(&self) -> Duration {
+        let end = self.finished.unwrap_or_else(Instant::now);
+        let now = self.paused.1.map_or(Duration::ZERO, |t| end.saturating_duration_since(t));
+        end.saturating_duration_since(self.started).saturating_sub(self.paused.0 + now)
+    }
+    fn set(&mut self, ph: Phase) {
+        match (ph == Phase::Paused, self.paused.1) {
+            (true, None) => self.paused.1 = Some(Instant::now()),
+            (false, Some(t)) => self.paused = (self.paused.0 + t.elapsed(), None),
+            _ => {}
+        }
+        self.phase = ph;
     }
 }
 
@@ -280,6 +296,8 @@ pub fn ports() -> Vec<(String, String)> {
 const RESET: u8 = 0x18;
 /// Room for bytes in the controller. 8-bit GRBL has 128; staying one short is the documented safe limit.
 const RX_ROOM: usize = 127;
+/// After the last command: how long the head may stand still without the laser reporting that it is done.
+const SETTLE_LIMIT: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 15 });
 const POINTER_LIMIT: Duration = Duration::from_secs(90);
 
 struct Link {
@@ -624,6 +642,7 @@ impl Worker {
                 total,
                 started: Instant::now(),
                 finished: None,
+                paused: (Duration::ZERO, None),
                 shift: st.shift,
             });
             s.pointer = false;
@@ -632,6 +651,7 @@ impl Worker {
             }
         }
         self.real_time(&[0x90, 0x99]); // speed and power back to 100 %
+        lock(&self.shared).over = [100, 100];
         if self.link.is_none() {
             return;
         }
@@ -641,9 +661,11 @@ impl Worker {
         l.abort = None;
         let mut code = st.job.gcode(&st.machine, st.shift, st.from);
         code.z0 = st.z0;
-        let mut tail: VecDeque<String> = st.park.iter().map(|q| format!("G0X{:.3}Y{:.3}", q.x, q.y)).collect();
+        let mut tail: VecDeque<String> = st.park.iter().flat_map(|q| [format!("G0X{:.3}Y{:.3}", q.x, q.y), "G4P0.1".into()]).collect();
         let mut next: Option<(String, usize)> = None;
         let mut settled: Option<u64> = None;
+        let mut moved = (Instant::now(), [f64::NAN; 3]);
+        let mut held = false;
         let mut hold_beam_off = false;
         loop {
             // Commands first: Stop must never wait behind the stream.
@@ -712,11 +734,38 @@ impl Worker {
                 }
             }
             if next.is_none() && l.flight.is_empty() && l.manual.is_empty() {
-                // Everything is accepted; wait for fresh reports saying the head has really stopped.
-                let since = *settled.get_or_insert(l.statuses);
-                if l.statuses >= since + 2 && lock(&self.shared).state == State::Idle {
+                // Everything is accepted, which does not mean carried out: wait for fresh reports saying the head has
+                // really stopped. Stop still works meanwhile, see the top of the loop.
+                let since = *settled.get_or_insert_with(|| {
+                    moved.0 = Instant::now();
+                    l.statuses
+                });
+                if l.statuses < since + 2 {
+                    continue;
+                }
+                let mut s = lock(&self.shared);
+                let paused = s.progress.as_ref().is_some_and(|q| q.phase == Phase::Paused);
+                let holding = matches!(s.state, State::Hold | State::Door);
+                if holding || s.mpos != moved.1 {
+                    moved = (Instant::now(), s.mpos);
+                }
+                if s.state == State::Idle {
+                    drop(s);
                     self.end(Phase::Done);
                     return;
+                } else if s.state == State::Alarm {
+                    (s.unsure, s.lost) = (true, true);
+                    l.abort = Some(alarm_text(s.alarm.unwrap_or(0)).into());
+                } else if moved.0.elapsed() > SETTLE_LIMIT {
+                    l.abort = Some("The laser did not report that it finished, although the head stands still. Check the end of the burn.".into());
+                } else if holding && !paused {
+                    // Paused on the machine itself, or by its lid: offer Continue.
+                    held = true;
+                    drop(s);
+                    self.phase(Phase::Paused);
+                } else if !holding && std::mem::take(&mut held) && paused {
+                    drop(s);
+                    self.phase(Phase::Running);
                 }
             } else {
                 settled = None;
@@ -726,7 +775,7 @@ impl Worker {
 
     fn phase(&self, ph: Phase) {
         if let Some(q) = &mut lock(&self.shared).progress {
-            q.phase = ph;
+            q.set(ph);
         }
         (self.repaint)();
     }
@@ -735,7 +784,7 @@ impl Worker {
             if ph == Phase::Done {
                 q.index = q.total;
             }
-            q.phase = ph;
+            q.set(ph);
             q.finished = Some(Instant::now());
         }
         (self.repaint)();
@@ -917,7 +966,8 @@ fn handle_line(l: &mut Link, s: &mut Shared, line: &str, in_job: bool) {
         }
     } else if line.to_lowercase().starts_with("grbl") {
         // Also appears when the board restarts by itself.
-        if in_job && !l.flight.is_empty() {
+        // Also when all commands were accepted: the moves that were still waiting are gone.
+        if in_job && !(l.flight.is_empty() && l.resetting) {
             s.unsure = true;
             l.abort = Some("The laser restarted in the middle of the job. Common causes: a loose or long USB cable, or a weak power supply.".into());
         }
@@ -1108,6 +1158,138 @@ mod tests {
     #[test]
     fn a_lost_reply_at_the_end_does_not_hang_the_job() {
         assert_eq!(burn_with_lost_ok(1), Phase::Done);
+    }
+
+    /// Accepts every line at once and reports whatever the test wants.
+    #[derive(Default)]
+    struct Script {
+        state: &'static str,
+        out: Vec<u8>,
+        lines: Vec<String>,
+        partial: String,
+        resets: usize,
+        gone: bool,
+    }
+    struct ScriptPort(Arc<Mutex<Script>>);
+    impl Port for ScriptPort {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            std::thread::sleep(Duration::from_millis(1));
+            let mut s = self.0.lock().unwrap();
+            if s.gone {
+                return Err(io::ErrorKind::BrokenPipe.into());
+            }
+            let n = s.out.len().min(buf.len());
+            buf[..n].copy_from_slice(&s.out[..n]);
+            s.out.drain(..n);
+            Ok(n)
+        }
+        fn write_all(&mut self, data: &[u8]) -> io::Result<()> {
+            let mut s = self.0.lock().unwrap();
+            for b in data {
+                match b {
+                    b'?' => {
+                        let t = format!("<{}|MPos:1.000,1.000,0.000>\r\n", s.state);
+                        s.out.extend(t.bytes());
+                    }
+                    0x18 => {
+                        s.resets += 1;
+                        s.out.extend(b"Grbl 1.1h\r\n");
+                    }
+                    b'\n' => {
+                        let l = std::mem::take(&mut s.partial);
+                        s.lines.push(l);
+                        s.out.extend(b"ok\r\n");
+                    }
+                    b' '..=b'}' => s.partial.push(*b as char),
+                    _ => {}
+                }
+            }
+            Ok(())
+        }
+    }
+
+    /// Runs a small job until every line is accepted while the head still moves, then lets `then` happen.
+    fn after_last_ok(then: impl FnOnce(&Mutex<Script>, &Mutex<Shared>, &Sender<Cmd>)) -> (Phase, usize) {
+        let script = Arc::new(Mutex::new(Script { state: "Run", out: b"Grbl 1.1h\r\n".to_vec(), ..Default::default() }));
+        let mut q = Project::default();
+        q.add(Object::new("r", 3, Affine::IDENTITY, Shape::Vector(Arc::new(vec![Sub { paths: vec![Path::rect(10., 10., 10., 6.)], ..Default::default() }]))));
+        let machine = Machine::default();
+        let job = Arc::new(crate::cam::build(&q, &machine, true, &std::sync::atomic::AtomicBool::new(false)).ok().unwrap());
+        let (tx, rx) = channel();
+        let shared: Arc<Mutex<Shared>> = Default::default();
+        let mut w = Worker { rx, shared: shared.clone(), repaint: Box::new(|| {}), link: None };
+        w.link = Some(w.handshake(Box::new(ScriptPort(script.clone()))).unwrap_or_else(|e| panic!("{e}")));
+        let t = std::thread::spawn(move || w.run_job(Start { job, machine, shift: p(0., 0.), from: 0, label: "t".into(), park: None, z0: None }));
+        until("last ok", || script.lock().unwrap().lines.last().is_some_and(|l| l == "M9") && script.lock().unwrap().lines.len() > 5);
+        std::thread::sleep(Duration::from_millis(700));
+        assert_eq!(phase_of(&shared), Phase::Running, "accepted is not finished");
+        assert_eq!(script.lock().unwrap().resets, 0);
+        then(&script, &shared, &tx);
+        until("end", || !lock(&shared).busy());
+        t.join().unwrap();
+        let r = script.lock().unwrap().resets;
+        (phase_of(&shared), r)
+    }
+    fn phase_of(s: &Mutex<Shared>) -> Phase {
+        lock(s).progress.as_ref().unwrap().phase.clone()
+    }
+    fn until(what: &str, f: impl Fn() -> bool) {
+        let t = Instant::now();
+        while !f() {
+            assert!(t.elapsed() < Duration::from_secs(10), "timed out: {what}");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    #[test]
+    fn a_job_is_finished_only_once_the_laser_is_idle() {
+        assert_eq!(after_last_ok(|s, _, _| s.lock().unwrap().state = "Idle"), (Phase::Done, 0));
+    }
+
+    #[test]
+    fn trouble_after_the_last_ok_is_not_success() {
+        std::thread::scope(|t| {
+            let failed = |r: (Phase, usize)| assert!(matches!(r.0, Phase::Failed(_)), "{r:?}");
+            t.spawn(move || failed(after_last_ok(|s, _, _| s.lock().unwrap().state = "Alarm")));
+            t.spawn(move || failed(after_last_ok(|s, _, _| s.lock().unwrap().gone = true)));
+            // The board restarts by itself and then has nothing left to do.
+            t.spawn(move || {
+                failed(after_last_ok(|s, _, _| {
+                    let mut s = s.lock().unwrap();
+                    s.state = "Idle";
+                    s.out.extend(b"Grbl 1.1h\r\n");
+                }))
+            });
+            // Never idle, never moving: the time limit ends it.
+            t.spawn(move || failed(after_last_ok(|_, _, _| {})));
+        });
+    }
+
+    #[test]
+    fn a_hold_after_the_last_ok_waits_for_the_user() {
+        let r = after_last_ok(|s, shared, _| {
+            s.lock().unwrap().state = "Hold:0";
+            until("paused", || phase_of(shared) == Phase::Paused);
+            // Longer than the time limit: a pause may take as long as it likes.
+            std::thread::sleep(SETTLE_LIMIT + Duration::from_millis(300));
+            assert_eq!(phase_of(shared), Phase::Paused);
+            s.lock().unwrap().state = "Run";
+            until("running", || phase_of(shared) == Phase::Running);
+            s.lock().unwrap().state = "Idle";
+        });
+        assert_eq!(r, (Phase::Done, 0));
+    }
+
+    #[test]
+    fn stop_does_not_wait_for_idle() {
+        let r = after_last_ok(|s, shared, tx| {
+            let t = Instant::now();
+            tx.send(Cmd::Stop).unwrap();
+            until("reset", || s.lock().unwrap().resets == 1);
+            assert!(t.elapsed() < Duration::from_millis(200), "{:?}", t.elapsed());
+            until("stopped", || phase_of(shared) == Phase::Stopped);
+        });
+        assert_eq!(r, (Phase::Stopped, 1));
     }
 
     #[test]

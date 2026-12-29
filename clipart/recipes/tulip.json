@@ -1,0 +1,51 @@
+{
+  "name": "Tulip",
+  "about": "tulip spring flowers",
+  "stem": 0.013,
+  "twigs": 0,
+  "bunch": 5,
+  "along": [
+    {
+      "part": "tulip",
+      "size": 0.2,
+      "width": 0.36,
+      "spacing": 0.24,
+      "side": "alternate",
+      "angle": 40,
+      "stalk": 0.07,
+      "from": 0.2,
+      "to": 0.92,
+      "only": [
+        "corner",
+        "border",
+        "divider",
+        "wreath",
+        "laurel",
+        "heart",
+        "frame",
+        "sprig"
+      ]
+    },
+    {
+      "part": "leaf",
+      "size": 0.21,
+      "width": 0.2,
+      "spacing": 0.16,
+      "side": "alternate",
+      "angle": 30,
+      "bend": -0.5,
+      "from": 0.08,
+      "to": 0.8
+    }
+  ],
+  "tip": [
+    {
+      "part": "tulip",
+      "size": 0.19,
+      "width": 0.36,
+      "spacing": 0.1,
+      "side": "alternate",
+      "angle": 40
+    }
+  ]
+}

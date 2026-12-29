@@ -1,4 +1,5 @@
 //! The document: objects on the bed, the steps the laser performs, and the machine they run on.
+use crate::designer::{Art, Guide, Pin};
 use crate::geom::*;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -79,7 +80,11 @@ pub struct Step {
     pub z_step: f64,
     pub tabs: u32,
     pub tab_width: f64,
+    /// mm to go on past the closing point of a closed outline, so its start and end leave no gap; 0 = off
+    pub overcut: f64,
 }
+
+pub const OVERCUT: f64 = 2.0;
 
 impl Default for Step {
     fn default() -> Self {
@@ -112,6 +117,7 @@ impl Step {
             z_step: 0.0,
             tabs: 0,
             tab_width: 0.5,
+            overcut: OVERCUT,
         }
     }
 }
@@ -227,13 +233,35 @@ impl Default for Adjust {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Default, Serialize, Deserialize)]
+pub enum TextAlign {
+    #[default]
+    Left,
+    Middle,
+    Right,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct TextSpec {
     pub text: String,
     pub font: String,
     pub size: f64,
     pub bold: bool,
     pub italic: bool,
+    pub align: TextAlign,
+    /// Extra room between letters, in letter sizes
+    pub spacing: f64,
+    /// From line to line, in letter sizes
+    pub leading: f64,
+    /// Bent around a circle, in degrees. Above 0 the middle is high, below 0 it is low.
+    pub arc: f64,
+}
+
+impl Default for TextSpec {
+    fn default() -> Self {
+        TextSpec { text: String::new(), font: String::new(), size: 15.0, bold: false, italic: false, align: TextAlign::Left, spacing: 0.0, leading: 1.25, arc: 0.0 }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -277,6 +305,18 @@ pub struct Object {
     /// Which sheet of material this piece is cut from, counted from 0.
     #[serde(default)]
     pub sheet: u32,
+    /// The clipart it came from. Empty: something else.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub clip: String,
+    /// Cannot be selected or moved on the bed.
+    #[serde(default)]
+    pub locked: bool,
+    /// The border or edge of the artwork: drawn again whenever that changes.
+    #[serde(default)]
+    pub part: bool,
+    /// Held on the artwork, across and front to back.
+    #[serde(default)]
+    pub pin: [Pin; 2],
     #[serde(skip, default = "empty_box")]
     pub local: LocalBox,
 }
@@ -289,7 +329,7 @@ fn empty_box() -> LocalBox {
 
 impl Object {
     pub fn new(name: impl Into<String>, step: u32, xf: Affine, shape: Shape) -> Self {
-        let mut o = Object { id: 0, name: name.into(), step, xf, shape, visible: true, group: 0, sheet: 0, local: empty_box() };
+        let mut o = Object { id: 0, name: name.into(), step, xf, shape, visible: true, group: 0, sheet: 0, clip: String::new(), locked: false, part: false, pin: [Pin::Free; 2], local: empty_box() };
         o.refresh();
         o
     }
@@ -335,6 +375,14 @@ pub struct Project {
     pub next_id: u64,
     #[serde(default)]
     pub material: String,
+    /// Burn with M3 (same power at any speed) instead of M4.
+    #[serde(default)]
+    pub constant_power: bool,
+    /// The area of the engraving designer.
+    #[serde(default)]
+    pub art: Option<Art>,
+    #[serde(default)]
+    pub guides: Vec<Guide>,
 }
 
 impl Default for Project {
@@ -345,6 +393,9 @@ impl Default for Project {
             steps: OpKind::ALL.iter().enumerate().map(|(i, k)| Step::new(i as u32 + 1, *k)).collect(),
             next_id: 1,
             material: String::new(),
+            constant_power: false,
+            art: None,
+            guides: vec![],
         }
     }
 }
@@ -393,6 +444,8 @@ impl Project {
         for s in &mut q.steps {
             s.sanitize();
         }
+        q.art.iter_mut().for_each(|a| a.sanitize());
+        q.guides.retain(|g| g.at.is_finite());
         q.next_id = q.objects.iter().map(|o| o.group).fold(q.objects.len() as u64, u64::max) + 1;
         Ok(q)
     }
@@ -411,6 +464,7 @@ impl Step {
         fix(&mut self.kerf, 0.0, 2.0, 0.0);
         fix(&mut self.z_step, 0.0, 10.0, 0.0);
         fix(&mut self.tab_width, 0.05, 10.0, 0.5);
+        fix(&mut self.overcut, 0.0, 50.0, OVERCUT);
         self.passes = self.passes.clamp(1, 50);
         self.tabs = self.tabs.min(50);
     }

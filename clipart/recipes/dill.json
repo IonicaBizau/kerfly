@@ -1,0 +1,29 @@
+{
+  "name": "Dill",
+  "about": "dill fennel herb kitchen fish",
+  "stem": 0.012,
+  "twigs": 0,
+  "bunch": 3,
+  "along": [
+    {
+      "part": "frond",
+      "size": 0.24,
+      "width": 0.3,
+      "spacing": 0.12,
+      "side": "alternate",
+      "angle": 40,
+      "bend": -0.3,
+      "from": 0.1
+    }
+  ],
+  "tip": [
+    {
+      "part": "frond",
+      "size": 0.28,
+      "width": 0.3,
+      "spacing": 0.1,
+      "side": "alternate",
+      "angle": 40
+    }
+  ]
+}

@@ -1,0 +1,29 @@
+{
+  "name": "Rosemary",
+  "about": "rosemary herb kitchen needles",
+  "stem": 0.014,
+  "twigs": 4,
+  "bunch": 5,
+  "along": [
+    {
+      "part": "leaf",
+      "size": 0.1,
+      "width": 0.2,
+      "spacing": 0.046,
+      "side": "both",
+      "angle": 48,
+      "bend": -0.4,
+      "from": 0.12
+    }
+  ],
+  "tip": [
+    {
+      "part": "leaf",
+      "size": 0.09,
+      "width": 0.2,
+      "spacing": 0.1,
+      "side": "alternate",
+      "angle": 40
+    }
+  ]
+}

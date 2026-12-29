@@ -1,6 +1,6 @@
-Kerfly 0.2.0: ready-made designs, a machine check, pieces you can rearrange, and many fixes. Kerfly is a friendly laser cutting and engraving app for GRBL lasers (GRBL 1.1, grblHAL, FluidNC, ESP32).
+Kerfly 0.3.0: clipart, an engraving designer, tighter nesting, a free choice of origin, and advice for better results. Kerfly is a friendly laser cutting and engraving app for GRBL lasers (GRBL 1.1, grblHAL, FluidNC, ESP32).
 
-**Early version:** burning has only been tested against a simulated laser, not real hardware. Start on scrap, wear goggles, and check that Pause and Stop work on your machine.
+**Early version:** burning has mostly been tested against a simulated laser, and nesting and the corner fix only there. Start on scrap, wear goggles, and check that Pause and Stop work on your machine.
 
 | System | File |
 | --- | --- |
@@ -13,21 +13,20 @@ The files are not signed. Windows: *More info → Run anyway*. macOS: *System Se
 
 **New in this version**
 
-- 19 ready-made designs to engrave and cut, with your own names and sizes
-- Machine check: tries out every function of your laser, step by step
-- Rearrange the pieces of a drawing, and pack them onto your sheets of material
-- Sheet size: pieces are spread over as many sheets as needed
+- Clipart: almost 900 line drawings and about 550 shaded pictures, sorted by category
+- 250 board designs for cutting boards and the kitchen
+- Engraving designer with 97 templates, guides, snapping and layers
+- Icons and logos of Font Awesome Free
+- Arrange to save material now fits pieces together by their real shape, small ones into the holes of large ones
+- Move the laser with a click on the bed, or by typing coordinates; the arrows are always on screen
+- Choose the origin: a corner, an edge, the centre of the bed, or the place of the head
+- Asks how a job turned out, and suggests better settings for that material
+- Time estimates learn from your finished burns
+- Resizing keeps the proportions, if you like
 
-**Fixed: please update if you use 0.1.0**
+**Fixed**
 
-- The laser dot could stay on although it was shown as off
-- "Continue burn" was offered after reconnecting, when the position was no longer known
-- A lost position or a wrong zero point is now noticed before outlines, test burns and moves, too
-- The head stayed low after stopping a job that lowers it
-- Pressing an end switch, or opening the lid outside a burn, no longer leaves the laser stuck
-- Beam-width correction made holes larger when they were separate objects, and lost cuts between touching parts
-- Joining objects could turn engraving into cuts
-- On Linux, saving could overwrite another project with a similar name
+- Corners of cut shapes could stay attached where the cut starts and ends
 
 **Everything else it does**
 
@@ -36,6 +35,8 @@ The files are not signed. Windows: *More info → Run anyway*. macOS: *System Se
 - Cut and engrave settings are remembered for each material
 - Adjust speed and power during a burn
 - Copies in a grid
+- Machine check that tries out every function of your laser, step by step
+- Rearrange the pieces of a drawing on as many sheets as needed
 - Focus test, and a focus map that shows blurry spots across the whole bed
 - Material test and sweep alignment for sharp, fast engravings
 - Pause, stop, and continue an interrupted burn

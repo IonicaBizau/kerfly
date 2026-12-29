@@ -1,0 +1,50 @@
+{
+  "name": "Olive",
+  "about": "olive branch leaves olives peace",
+  "stem": 0.018,
+  "twigs": 2,
+  "bunch": 5,
+  "along": [
+    {
+      "part": "berry",
+      "size": 0.095,
+      "width": 0.76,
+      "spacing": 0.19,
+      "side": "inner",
+      "angle": 75,
+      "stalk": 0.022,
+      "from": 0.24,
+      "to": 0.72
+    },
+    {
+      "part": "leaf",
+      "size": 0.15,
+      "width": 0.32,
+      "spacing": 0.078,
+      "side": "outer",
+      "angle": 38,
+      "bend": -0.5,
+      "from": 0.2
+    },
+    {
+      "part": "leaf",
+      "size": 0.15,
+      "width": 0.32,
+      "spacing": 0.14,
+      "side": "inner",
+      "angle": 42,
+      "bend": -0.45,
+      "from": 0.28
+    }
+  ],
+  "tip": [
+    {
+      "part": "leaf",
+      "size": 0.14,
+      "width": 0.3,
+      "spacing": 0.1,
+      "side": "alternate",
+      "angle": 40
+    }
+  ]
+}

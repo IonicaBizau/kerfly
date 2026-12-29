@@ -1,0 +1,31 @@
+{
+  "name": "Mint",
+  "about": "mint herb kitchen tea cocktail",
+  "stem": 0.013,
+  "twigs": 1,
+  "bunch": 3,
+  "along": [
+    {
+      "part": "spiny_leaf",
+      "size": 0.18,
+      "width": 0.62,
+      "spacing": 0.13,
+      "side": "both",
+      "angle": 50,
+      "bend": -0.2,
+      "from": 0.12,
+      "count": 6
+    }
+  ],
+  "tip": [
+    {
+      "part": "spiny_leaf",
+      "size": 0.16,
+      "width": 0.62,
+      "spacing": 0.1,
+      "side": "alternate",
+      "angle": 40,
+      "count": 6
+    }
+  ]
+}

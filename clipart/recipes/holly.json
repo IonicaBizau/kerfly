@@ -1,0 +1,41 @@
+{
+  "name": "Holly",
+  "about": "holly christmas winter berries spiny",
+  "stem": 0.016,
+  "twigs": 1,
+  "bunch": 3,
+  "along": [
+    {
+      "part": "berry",
+      "size": 0.055,
+      "width": 1,
+      "spacing": 0.16,
+      "side": "inner",
+      "angle": 66,
+      "stalk": 0.012,
+      "from": 0.15
+    },
+    {
+      "part": "spiny_leaf",
+      "size": 0.2,
+      "width": 0.52,
+      "spacing": 0.115,
+      "side": "alternate",
+      "angle": 46,
+      "bend": -0.25,
+      "from": 0.12,
+      "count": 4
+    }
+  ],
+  "tip": [
+    {
+      "part": "spiny_leaf",
+      "size": 0.18,
+      "width": 0.52,
+      "spacing": 0.1,
+      "side": "alternate",
+      "angle": 40,
+      "count": 4
+    }
+  ]
+}

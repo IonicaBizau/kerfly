@@ -1,0 +1,41 @@
+{
+  "name": "Cotton",
+  "about": "cotton boll farmhouse rustic",
+  "stem": 0.013,
+  "twigs": 0,
+  "bunch": 3,
+  "along": [
+    {
+      "part": "cotton",
+      "size": 0.19,
+      "width": 0.8,
+      "spacing": 0.21,
+      "side": "alternate",
+      "angle": 48,
+      "stalk": 0.035,
+      "from": 0.15,
+      "to": 0.94
+    },
+    {
+      "part": "leaf",
+      "size": 0.13,
+      "width": 0.42,
+      "spacing": 0.15,
+      "side": "alternate",
+      "angle": 44,
+      "bend": -0.3,
+      "from": 0.1,
+      "to": 0.85
+    }
+  ],
+  "tip": [
+    {
+      "part": "cotton",
+      "size": 0.2,
+      "width": 0.8,
+      "spacing": 0.1,
+      "side": "alternate",
+      "angle": 40
+    }
+  ]
+}

@@ -1,0 +1,29 @@
+{
+  "name": "Sage",
+  "about": "sage herb kitchen butter",
+  "stem": 0.014,
+  "twigs": 2,
+  "bunch": 3,
+  "along": [
+    {
+      "part": "leaf",
+      "size": 0.2,
+      "width": 0.34,
+      "spacing": 0.11,
+      "side": "both",
+      "angle": 46,
+      "bend": -0.35,
+      "from": 0.12
+    }
+  ],
+  "tip": [
+    {
+      "part": "leaf",
+      "size": 0.16,
+      "width": 0.34,
+      "spacing": 0.1,
+      "side": "alternate",
+      "angle": 40
+    }
+  ]
+}

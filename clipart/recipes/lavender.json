@@ -1,0 +1,55 @@
+{
+  "name": "Lavender",
+  "about": "lavender provence herb flowers",
+  "stem": 0.011,
+  "twigs": 0,
+  "bunch": 5,
+  "along": [
+    {
+      "part": "bud_spike",
+      "size": 0.24,
+      "width": 0.33,
+      "spacing": 0.2,
+      "side": "alternate",
+      "angle": 34,
+      "bend": -0.3,
+      "stalk": 0.05,
+      "from": 0.18,
+      "to": 0.9,
+      "count": 7,
+      "only": [
+        "corner",
+        "border",
+        "divider",
+        "wreath",
+        "laurel",
+        "heart",
+        "frame",
+        "sprig"
+      ]
+    },
+    {
+      "part": "leaf",
+      "size": 0.16,
+      "width": 0.15,
+      "spacing": 0.2,
+      "side": "alternate",
+      "angle": 28,
+      "bend": -0.4,
+      "from": 0.1,
+      "to": 0.62
+    }
+  ],
+  "tip": [
+    {
+      "part": "bud_spike",
+      "size": 0.34,
+      "width": 0.33,
+      "spacing": 0.1,
+      "side": "alternate",
+      "angle": 40,
+      "bend": 0.15,
+      "count": 10
+    }
+  ]
+}

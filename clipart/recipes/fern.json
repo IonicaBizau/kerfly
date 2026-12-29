@@ -1,0 +1,40 @@
+{
+  "name": "Fern",
+  "about": "fern frond woodland green",
+  "stem": 0.013,
+  "twigs": 0,
+  "bunch": 5,
+  "along": [
+    {
+      "part": "frond",
+      "size": 0.32,
+      "width": 0.3,
+      "spacing": 0.13,
+      "side": "alternate",
+      "angle": 44,
+      "bend": -0.4,
+      "from": 0.12,
+      "only": [
+        "corner",
+        "border",
+        "divider",
+        "wreath",
+        "laurel",
+        "heart",
+        "frame",
+        "sprig"
+      ]
+    }
+  ],
+  "tip": [
+    {
+      "part": "frond",
+      "size": 0.42,
+      "width": 0.3,
+      "spacing": 0.1,
+      "side": "alternate",
+      "angle": 40,
+      "bend": 0.3
+    }
+  ]
+}

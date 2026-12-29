@@ -1,0 +1,41 @@
+{
+  "name": "Hops",
+  "about": "hops beer brewing cones",
+  "stem": 0.013,
+  "twigs": 1,
+  "bunch": 3,
+  "along": [
+    {
+      "part": "cone",
+      "size": 0.17,
+      "width": 0.62,
+      "spacing": 0.2,
+      "side": "inner",
+      "angle": 78,
+      "stalk": 0.025,
+      "from": 0.18,
+      "to": 0.92
+    },
+    {
+      "part": "palm_leaf",
+      "size": 0.17,
+      "width": 0.95,
+      "spacing": 0.17,
+      "side": "alternate",
+      "angle": 56,
+      "stalk": 0.03,
+      "from": 0.12,
+      "count": 3
+    }
+  ],
+  "tip": [
+    {
+      "part": "cone",
+      "size": 0.15,
+      "width": 0.62,
+      "spacing": 0.1,
+      "side": "alternate",
+      "angle": 40
+    }
+  ]
+}

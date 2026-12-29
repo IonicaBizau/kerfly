@@ -1,6 +1,7 @@
 //! The bed view: drawing, selecting, moving and resizing.
 use super::theme::*;
 use super::*;
+use crate::designer::{Art, Snap, Targets};
 use crate::doc::Shape;
 use egui::*;
 
@@ -38,6 +39,9 @@ pub enum Drag {
     /// Handle position in units of the box: (-1..1, -1..1)
     Scale { hx: f64, hy: f64, orig: Vec<(u64, Affine)>, bbox: BBox },
     Rotate { orig: Vec<(u64, Affine)>, center: P, start: f64 },
+    /// The artwork with everything on it
+    Art { from: P, orig: Art },
+    Guide(usize),
 }
 
 pub struct Tex {
@@ -122,6 +126,41 @@ pub fn polyline(painter: &Painter, map: &Map, q: &Path, t: &Affine, stroke: Stro
     painter.add(if q.closed { egui::Shape::closed_line(pts, stroke) } else { egui::Shape::line(pts, stroke) });
 }
 
+/// A small dark label.
+fn tag(pt: &Painter, at: Pos2, text: &str) {
+    let g = pt.layout_no_wrap(text.into(), FontId::proportional(12.0), Color32::WHITE);
+    let r = Rect::from_min_size(at, g.size());
+    let r = r.translate((pt.clip_rect().max - r.max - vec2(8.0, 8.0)).min(Vec2::ZERO));
+    pt.rect_filled(r.expand2(vec2(6.0, 3.0)), 5.0, Color32::from_rgb(170, 30, 125));
+    pt.galley(r.min, g, Color32::WHITE);
+}
+
+/// The lines something has snapped to, or the equal gaps, for something that now lies at `b`.
+fn show_snaps(s: &[Option<Snap>; 2], b: &BBox, map: &Map, pt: &Painter) {
+    let line = Stroke::new(1.0, Color32::from_rgb(220, 40, 160));
+    for (upright, s) in [(true, &s[0]), (false, &s[1])].into_iter().filter_map(|(u, s)| Some((u, s.as_ref()?))) {
+        let r = map.rect;
+        if s.gaps.is_empty() {
+            let q = map.to(p(s.at, s.at));
+            let (a, z, at) = if upright { (pos2(q.x, r.top()), pos2(q.x, r.bottom()), pos2(q.x + 10.0, r.top() + 10.0)) } else { (pos2(r.left(), q.y), pos2(r.right(), q.y), pos2(r.left() + 12.0, q.y + 8.0)) };
+            pt.line_segment([a, z], line);
+            tag(pt, at, s.label);
+            continue;
+        }
+        let mid = b.center();
+        for (from, to) in &s.gaps {
+            let (a, z) = if upright { (map.to(p(*from, mid.y)), map.to(p(*to, mid.y))) } else { (map.to(p(mid.x, *from)), map.to(p(mid.x, *to))) };
+            let side = if upright { vec2(0.0, 5.0) } else { vec2(5.0, 0.0) };
+            pt.line_segment([a, z], line);
+            pt.line_segment([a - side, a + side], line);
+            pt.line_segment([z - side, z + side], line);
+        }
+        let (from, to) = s.gaps[0];
+        let c = if upright { map.to(p((from + to) / 2.0, mid.y)) + vec2(-18.0, 10.0) } else { map.to(p(mid.x, (from + to) / 2.0)) + vec2(12.0, -8.0) };
+        tag(pt, c, &format!("{:.1} mm", to - from));
+    }
+}
+
 impl App {
     pub fn selection_box(&self) -> BBox {
         self.project.objects.iter().filter(|o| self.selection.contains(&o.id)).fold(BBox::EMPTY, |b, o| b.union(&o.tight_bbox()))
@@ -129,7 +168,7 @@ impl App {
 
     fn pick(&self, q: P, tol: f64) -> Option<u64> {
         let mut best: Option<(bool, f64, u64)> = None;
-        for o in self.project.objects.iter().rev().filter(|o| o.visible) {
+        for o in self.project.objects.iter().rev().filter(|o| o.visible && !o.locked) {
             if !o.bbox().grow(tol, tol).contains_pt(q) {
                 continue;
             }
@@ -158,6 +197,7 @@ impl App {
 
     pub fn fit_view(&mut self) {
         self.view.zoom = 0.0;
+        self.near_art = false;
     }
 
     /// Draws the bed and handles zoom and pan. Returns the mapping and the interaction response.
@@ -172,7 +212,7 @@ impl App {
         if self.auto_view {
             let area = match self.tab {
                 Tab::Tests => self.tests.focus_area(),
-                _ => None,
+                _ => self.project.art.filter(|_| self.near_art).map(|a| a.bbox()),
             }
             .unwrap_or(BBox::new(p(0.0, 0.0), p(m.bed_w, m.bed_h)));
             let z = ((rect.width() - 80.0) / area.w() as f32).min((rect.height() - 96.0) / area.h() as f32).max(0.05);
@@ -228,21 +268,28 @@ impl App {
         let step = [1.0, 5.0, 10.0, 50.0, 100.0, 500.0].into_iter().find(|s| s * self.view.zoom as f64 >= 9.0).unwrap_or(1000.0);
         let text = FontId::proportional(11.0);
         let ink = if dark { Color32::from_gray(150) } else { Color32::from_gray(110) };
-        for (vertical, size) in [(true, m.bed_w), (false, m.bed_h)] {
-            for k in 0..=(size / step + 1e-6) as i64 {
-                let v = k as f64 * step;
+        let zero = self.zero();
+        for (vertical, size, zero) in [(true, m.bed_w, zero.x), (false, m.bed_h, zero.y)] {
+            for k in (-zero / step - 1e-6).ceil() as i64..=((size - zero) / step + 1e-6).floor() as i64 {
+                let (n, v) = (k as f64 * step, k as f64 * step + zero);
                 let major = k % if step == 5.0 || step == 50.0 { 2 } else { 5 } == 0;
                 let c = Color32::from_black_alpha(if major { 34 } else { 14 });
                 let (a, b) = if vertical { (map.to(p(v, 0.0)), map.to(p(v, m.bed_h))) } else { (map.to(p(0.0, v)), map.to(p(m.bed_w, v))) };
                 pt.line_segment([a, b], Stroke::new(1.0, c));
                 if major {
                     if vertical {
-                        pt.text(a + vec2(0.0, 4.0), Align2::CENTER_TOP, v, text.clone(), ink);
+                        pt.text(a + vec2(0.0, 4.0), Align2::CENTER_TOP, n, text.clone(), ink);
                     } else {
-                        pt.text(a - vec2(5.0, 0.0), Align2::RIGHT_CENTER, v, text.clone(), ink);
+                        pt.text(a - vec2(5.0, 0.0), Align2::RIGHT_CENTER, n, text.clone(), ink);
                     }
                 }
             }
+        }
+        if zero != p(0.0, 0.0) {
+            let (c, line) = (map.to(zero), Stroke::new(1.0, GOOD));
+            pt.line_segment([pos2(c.x, bed.top()), pos2(c.x, bed.bottom())], line);
+            pt.line_segment([pos2(bed.left(), c.y), pos2(bed.right(), c.y)], line);
+            pt.circle_filled(c, 3.5, GOOD);
         }
         pt.text(pos2(bed.center().x, bed.bottom() + 20.0), Align2::CENTER_TOP, "Front of the machine (mm)", text, ink);
         (map, resp, pt)
@@ -330,7 +377,9 @@ impl App {
             pt.rect(r, 0.0, wood.gamma_multiply(0.16), Stroke::new(1.2, wood), StrokeKind::Middle);
             pt.text(r.right_top() + vec2(0.0, -4.0), Align2::RIGHT_BOTTOM, "Your material", FontId::proportional(12.0), wood);
         }
+        let tab = self.draw_art(&map, &pt);
         self.draw_objects(&map, &pt, false);
+        self.draw_guides(&map, &pt);
         self.ghost(&map, &pt);
         let sb = self.selection_box();
         let zoom = self.view.zoom as f64;
@@ -347,9 +396,16 @@ impl App {
         let knob = (!handles.is_empty()).then(|| map.rect_of(&sb).expand(5.0).center_top() - vec2(0.0, 26.0));
         let hover = resp.hover_pos();
         let over_handle = |q: Pos2| handles.iter().find(|h| h.2.distance(q) < 9.0).copied();
+        let over_tab = |q: Pos2| tab.is_some_and(|t| t.contains(q));
         let over_knob = |q: Pos2| knob.is_some_and(|k| k.distance(q) < 11.0);
 
-        if let Some(q) = hover {
+        if let Some(q) = hover.filter(|_| !self.click_to_move) {
+            let guide = self.guide_at(&map, q).filter(|_| self.pick(map.from(q), 6.0 / zoom).is_none() && over_handle(q).is_none());
+            if let Some(i) = guide {
+                ui.ctx().set_cursor_icon(if self.project.guides[i].upright { CursorIcon::ResizeHorizontal } else { CursorIcon::ResizeVertical });
+            } else if over_tab(q) {
+                ui.ctx().set_cursor_icon(CursorIcon::Grab);
+            }
             if over_knob(q) {
                 ui.ctx().set_cursor_icon(CursorIcon::Grab);
             } else if let Some((x, y, _)) = over_handle(q) {
@@ -363,7 +419,7 @@ impl App {
         }
         let (shift, free, alone) = ui.input(|i| (i.modifiers.shift, i.modifiers.command, i.modifiers.alt));
         let space = ui.input(|i| i.key_down(Key::Space));
-        let snapshot = |s: &Self| s.project.objects.iter().filter(|o| s.selection.contains(&o.id)).map(|o| (o.id, o.xf)).collect::<Vec<_>>();
+        let snapshot = |s: &Self| s.project.objects.iter().filter(|o| s.selection.contains(&o.id) && !o.locked).map(|o| (o.id, o.xf)).collect::<Vec<_>>();
 
         if resp.clicked() && !self.click_to_move {
             if let Some(q) = resp.interact_pointer_pos() {
@@ -384,10 +440,12 @@ impl App {
         }
         if resp.clicked() && self.click_to_move {
             if let Some(q) = resp.interact_pointer_pos() {
-                self.go_to(map.from(q));
+                let (q, tenth) = (map.from(q), |v: f64| (v * 10.0).round() / 10.0);
+                self.move_to(p(tenth(q.x), tenth(q.y)));
             }
         }
-        if resp.drag_started_by(PointerButton::Primary) && !space {
+        // While pointing out places, nothing on the bed can be moved by accident.
+        if resp.drag_started_by(PointerButton::Primary) && !space && !self.click_to_move {
             if let Some(q) = ui.input(|i| i.pointer.press_origin()) {
                 let w = map.from(q);
                 self.drag = Some(if over_knob(q) {
@@ -397,12 +455,15 @@ impl App {
                     Drag::Scale { hx, hy, orig: snapshot(self), bbox: sb }
                 } else {
                     let hit = self.pick(w, 6.0 / zoom);
+                    let guide = self.guide_at(&map, q).filter(|_| hit.is_none());
                     if !alone {
                         self.select_whole_pieces();
                     }
                     let sb = self.selection_box();
                     let inside = !alone && !sb.is_empty() && sb.contains_pt(w) && hit.is_none_or(|h| self.selection.contains(&h));
                     match hit {
+                        _ if over_tab(q) && self.project.art.is_some() => Drag::Art { from: w, orig: self.project.art.unwrap_or_default() },
+                        _ if guide.is_some() => Drag::Guide(guide.unwrap_or(0)),
                         _ if inside => Drag::Move { from: w, orig: snapshot(self), bbox: sb, moved: false },
                         Some(id) => {
                             if alone {
@@ -427,7 +488,7 @@ impl App {
         if resp.drag_stopped() {
             if let (Some(Drag::Marquee(a)), Some(q)) = (&self.drag, resp.interact_pointer_pos()) {
                 let b = BBox::new(*a, map.from(q));
-                let hits: Vec<u64> = self.project.objects.iter().filter(|o| o.visible && b.contains(&o.tight_bbox())).map(|o| o.id).collect();
+                let hits: Vec<u64> = self.project.objects.iter().filter(|o| o.visible && !o.locked && b.contains(&o.tight_bbox())).map(|o| o.id).collect();
                 if !shift {
                     self.selection.clear();
                 }
@@ -440,6 +501,13 @@ impl App {
             if matches!(self.drag, Some(Drag::Move { .. })) && !self.loose_engraving {
                 let ids = self.selection.clone();
                 self.reattach(Some(&ids));
+            }
+            if let Some(Drag::Guide(i)) = self.drag {
+                // Dragged off the bed: gone.
+                let m = &self.settings.machine;
+                if self.project.guides.get(i).is_some_and(|g| !(-1.0..=if g.upright { m.bed_w } else { m.bed_h } + 1.0).contains(&g.at)) {
+                    self.project.guides.remove(i);
+                }
             }
             self.drag = None;
         }
@@ -466,8 +534,31 @@ impl App {
             }
         }
         self.head_marker(&map, &pt);
-        if self.project.objects.is_empty() {
+        self.drag_clip(ui, &map, &pt);
+        if self.click_to_move {
+            self.aim(ui, &map, &pt, hover);
+        } else if self.project.objects.is_empty() && self.project.art.is_none() {
             self.empty_state(ui, map.rect);
+        }
+    }
+
+    /// Where a click would send the head.
+    fn aim(&self, ui: &Ui, map: &Map, pt: &Painter, hover: Option<Pos2>) {
+        let label = |at: Pos2, align: Align2, text: String| {
+            let g = pt.layout_no_wrap(text, FontId::proportional(13.0), Color32::WHITE);
+            let r = align.anchor_size(at, g.size());
+            pt.rect_filled(r.expand2(vec2(8.0, 4.0)), 6.0, Color32::from_rgb(40, 43, 50));
+            pt.galley(r.min, g, Color32::WHITE);
+        };
+        label(map.rect.center_bottom() - vec2(0.0, 10.0), Align2::CENTER_BOTTOM, "Click where the laser head should go. Press Esc when you are done.".into());
+        let m = &self.settings.machine;
+        let Some((at, q)) = hover.map(|h| (h, map.from(h))) else { return };
+        if BBox::new(p(0.0, 0.0), p(m.bed_w, m.bed_h)).contains_pt(q) {
+            ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
+            let q = q - self.zero();
+            label(at + vec2(18.0, 18.0), Align2::LEFT_TOP, format!("X {:.1}   Y {:.1}", q.x, q.y));
+        } else {
+            ui.ctx().set_cursor_icon(CursorIcon::NotAllowed);
         }
     }
 
@@ -510,32 +601,16 @@ impl App {
                     return;
                 }
                 *moved = true;
-                if !free {
-                    // Snap edges and centres to the bed and to other objects.
-                    let m = &self.settings.machine;
+                if self.settings.snap != free {
                     let ids: Vec<u64> = orig.iter().map(|o| o.0).collect();
-                    let (mut xs, mut ys) = (vec![0.0, m.bed_w / 2.0, m.bed_w], vec![0.0, m.bed_h / 2.0, m.bed_h]);
-                    for o in self.project.objects.iter().filter(|o| o.visible && !ids.contains(&o.id)).take(200) {
-                        let b = o.bbox();
-                        xs.extend([b.min.x, b.center().x, b.max.x]);
-                        ys.extend([b.min.y, b.center().y, b.max.y]);
-                    }
-                    let b = bbox.translated(d);
-                    let snap = |mine: [f64; 3], to: &[f64]| {
-                        mine.iter().flat_map(|a| to.iter().map(move |t| (t - a, *t))).filter(|q| q.0.abs() * zoom < 6.0).min_by(|a, b| a.0.abs().total_cmp(&b.0.abs()))
-                    };
-                    let guide = Stroke::new(1.0, Color32::from_rgb(220, 40, 160));
-                    if let Some((k, at)) = snap([b.min.x, b.center().x, b.max.x], &xs) {
-                        d.x += k;
-                        let x = map.to(p(at, 0.0)).x;
-                        pt.line_segment([pos2(x, map.rect.top()), pos2(x, map.rect.bottom())], guide);
-                    }
-                    if let Some((k, at)) = snap([b.min.y, b.center().y, b.max.y], &ys) {
-                        d.y += k;
-                        let y = map.to(p(0.0, at)).y;
-                        pt.line_segment([pos2(map.rect.left(), y), pos2(map.rect.right(), y)], guide);
-                    }
+                    let (bbox, b) = (*bbox, bbox.translated(d));
+                    let t = self.targets(&ids, &b);
+                    let tol = 6.0 / zoom;
+                    let s = [t[0].snap_box(b.min.x, b.max.x, tol), t[1].snap_box(b.min.y, b.max.y, tol)];
+                    d = d + p(s[0].as_ref().map_or(0.0, |s| s.by), s[1].as_ref().map_or(0.0, |s| s.by));
+                    show_snaps(&s, &bbox.translated(d), map, pt);
                 }
+                let Some(Drag::Move { orig, .. }) = &mut self.drag else { return };
                 let o = std::mem::take(orig);
                 set(&mut self.project, &o, Affine::translate(d.x, d.y));
                 if let Some(Drag::Move { orig, .. }) = &mut self.drag {
@@ -544,15 +619,62 @@ impl App {
             }
             Some(Drag::Scale { hx, hy, orig, bbox }) => {
                 let (hx, hy, b) = (*hx, *hy, *bbox);
-                let fix = p(if hx > 0.0 { b.min.x } else { b.max.x }, if hy > 0.0 { b.min.y } else { b.max.y });
+                let c = b.center();
+                let side = |h: f64, lo: f64, mid: f64, hi: f64| if h > 0.0 { lo } else if h < 0.0 { hi } else { mid };
+                let fix = p(side(hx, b.min.x, c.x, b.max.x), side(hy, b.min.y, c.y, b.max.y));
                 let f = |h: f64, at: f64, fix: f64, size: f64| if h == 0.0 || size < 1e-9 { 1.0 } else { ((at - fix) * h / size).max(0.5 / size.max(0.5)) };
                 let (mut sx, mut sy) = (f(hx, w.x, fix.x, b.w()), f(hy, w.y, fix.y, b.h()));
-                if hx != 0.0 && hy != 0.0 && !shift {
-                    let k = sx.max(sy);
+                let ratio = self.settings.keep_ratio != shift;
+                if self.settings.snap != free {
+                    // The edge that is dragged snaps, too. With a fixed ratio only one of them can lead.
+                    let ids: Vec<u64> = orig.iter().map(|o| o.0).collect();
+                    let t = self.targets(&ids, &b);
+                    let leads = |h: f64, mine: f64, other: f64| h != 0.0 && (!ratio || mine >= other);
+                    let (lx, ly) = (leads(hx, sx, if hy == 0.0 { 0.0 } else { sy }), leads(hy, sy, if hx == 0.0 { 0.0 } else { sx }));
+                    let s = [t[0].snap(&[w.x], 6.0 / zoom).filter(|_| lx), t[1].snap(&[w.y], 6.0 / zoom).filter(|_| ly)];
+                    if let Some(q) = &s[0] {
+                        sx = f(hx, q.at, fix.x, b.w());
+                    }
+                    if let Some(q) = &s[1] {
+                        sy = f(hy, q.at, fix.y, b.h());
+                    }
+                    show_snaps(&s, &b, map, pt);
+                }
+                let Some(Drag::Scale { orig, .. }) = &self.drag else { return };
+                if ratio {
+                    // On a side handle only one direction follows the mouse; the other goes along with it.
+                    let k = if hx == 0.0 { sy } else if hy == 0.0 { sx } else { sx.max(sy) };
                     (sx, sy) = (k, k);
                 }
                 let o = orig.clone();
                 set(&mut self.project, &o, Affine::scale(sx, sy).around(fix));
+            }
+            Some(Drag::Art { from, orig }) => {
+                let (mut a, d) = (*orig, w - *from);
+                let (bw, bh) = (self.settings.machine.bed_w, self.settings.machine.bed_h);
+                (a.x, a.y) = (a.x + d.x, a.y + d.y);
+                if self.settings.snap != free {
+                    let on_bed = |size: f64| Targets { lines: vec![(0.0, "Edge of the bed"), (size / 2.0, "Middle of the bed"), (size, "Edge of the bed")], others: vec![] };
+                    let s = [on_bed(bw).snap_box(a.x, a.x + a.w, 6.0 / zoom), on_bed(bh).snap_box(a.y, a.y + a.h, 6.0 / zoom)];
+                    a.x += s[0].as_ref().map_or(0.0, |s| s.by);
+                    a.y += s[1].as_ref().map_or(0.0, |s| s.by);
+                    show_snaps(&s, &a.bbox(), map, pt);
+                }
+                (a.x, a.y) = (a.x.clamp(0.0, (bw - a.w).max(0.0)), a.y.clamp(0.0, (bh - a.h).max(0.0)));
+                self.project.set_art(a);
+            }
+            Some(Drag::Guide(i)) => {
+                let i = *i;
+                let Some(up) = self.project.guides.get(i).map(|g| g.upright) else { return };
+                let mut at = if up { w.x } else { w.y };
+                let mut lines = self.targets(&[], &BBox::EMPTY);
+                let t = &mut lines[!up as usize];
+                t.lines.retain(|l| l.1 != "Guide");
+                let snap = if self.settings.snap != free { t.snap(&[at], 6.0 / zoom) } else { None };
+                at = snap.as_ref().map_or((at * 10.0).round() / 10.0, |s| s.at);
+                self.project.guides[i].at = at;
+                let from = self.project.art.map_or(self.zero(), |a| p(a.x, a.y));
+                tag(pt, map.to(w) + vec2(14.0, 14.0), &format!("{:.1} mm", at - if up { from.x } else { from.y }));
             }
             Some(Drag::Rotate { orig, center, start }) => {
                 let (c, o) = (*center, orig.clone());

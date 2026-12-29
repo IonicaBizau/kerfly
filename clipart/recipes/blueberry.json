@@ -1,0 +1,41 @@
+{
+  "name": "Blueberry",
+  "about": "blueberry berries fruit forest",
+  "stem": 0.014,
+  "twigs": 2,
+  "bunch": 3,
+  "along": [
+    {
+      "part": "cluster",
+      "size": 0.17,
+      "width": 0.6,
+      "spacing": 0.24,
+      "side": "inner",
+      "angle": 74,
+      "stalk": 0.02,
+      "from": 0.18,
+      "to": 0.9,
+      "count": 3
+    },
+    {
+      "part": "leaf",
+      "size": 0.13,
+      "width": 0.46,
+      "spacing": 0.085,
+      "side": "alternate",
+      "angle": 46,
+      "bend": -0.3,
+      "from": 0.12
+    }
+  ],
+  "tip": [
+    {
+      "part": "leaf",
+      "size": 0.12,
+      "width": 0.46,
+      "spacing": 0.1,
+      "side": "alternate",
+      "angle": 40
+    }
+  ]
+}

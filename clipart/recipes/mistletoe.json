@@ -1,0 +1,39 @@
+{
+  "name": "Mistletoe",
+  "about": "mistletoe christmas winter kiss berries",
+  "stem": 0.014,
+  "twigs": 2,
+  "bunch": 3,
+  "along": [
+    {
+      "part": "berry",
+      "size": 0.055,
+      "width": 1,
+      "spacing": 0.15,
+      "side": "both",
+      "angle": 74,
+      "from": 0.18,
+      "to": 0.95
+    },
+    {
+      "part": "leaf",
+      "size": 0.19,
+      "width": 0.27,
+      "spacing": 0.15,
+      "side": "both",
+      "angle": 42,
+      "bend": -0.5,
+      "from": 0.1
+    }
+  ],
+  "tip": [
+    {
+      "part": "leaf",
+      "size": 0.17,
+      "width": 0.27,
+      "spacing": 0.1,
+      "side": "alternate",
+      "angle": 40
+    }
+  ]
+}

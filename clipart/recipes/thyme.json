@@ -1,0 +1,28 @@
+{
+  "name": "Thyme",
+  "about": "thyme herb kitchen",
+  "stem": 0.01,
+  "twigs": 4,
+  "bunch": 5,
+  "along": [
+    {
+      "part": "round_leaf",
+      "size": 0.065,
+      "width": 0.7,
+      "spacing": 0.055,
+      "side": "both",
+      "angle": 52,
+      "from": 0.12
+    }
+  ],
+  "tip": [
+    {
+      "part": "round_leaf",
+      "size": 0.06,
+      "width": 0.7,
+      "spacing": 0.1,
+      "side": "alternate",
+      "angle": 40
+    }
+  ]
+}

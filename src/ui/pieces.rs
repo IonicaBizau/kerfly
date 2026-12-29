@@ -1,7 +1,33 @@
 //! Taking a drawing apart into the pieces that will fall out of the material, and moving those around.
 use super::*;
 use crate::arrange;
+use crate::nest::{self, Ask, Part, Put, Turn};
 use egui::DragValue;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// How long to look for a better fit. Few pieces are done sooner.
+const NEST_TIME: Duration = Duration::from_secs(10);
+
+/// Pieces being fitted together, and what is needed to move them when that is done.
+pub struct Nesting {
+    ids: Vec<Vec<u64>>,
+    /// The design as it was: the answer is worthless for any other.
+    objects: Vec<Object>,
+    area: P,
+    /// Distance from the corner of the sheet; none without a sheet.
+    corner: Option<f64>,
+    old: P,
+    /// Plain rows, to compare with.
+    rows: Option<Vec<Put>>,
+    stop: Arc<AtomicBool>,
+    rx: std::sync::mpsc::Receiver<Option<Vec<Put>>>,
+}
+
+impl Drop for Nesting {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
 
 /// The part of a name in brackets, such as "red lines".
 pub fn role(name: &str) -> &str {
@@ -234,7 +260,7 @@ impl App {
 
     /// Pieces as lists of object ids. Loose things lying on a piece travel with it; those beside all pieces count as
     /// pieces themselves, so nothing is put on top of them.
-    fn units(&self) -> Vec<(Vec<u64>, BBox)> {
+    fn units(&self) -> Vec<(Vec<u64>, BBox, Option<Path>)> {
         struct Unit {
             group: u64,
             ids: Vec<u64>,
@@ -280,7 +306,7 @@ impl App {
                 }
             }
         }
-        v.into_iter().filter(|q| !q.area.is_empty()).map(|q| (q.ids, q.area)).collect()
+        v.into_iter().filter(|q| !q.area.is_empty()).map(|q| (q.ids, q.area, q.edge)).collect()
     }
 
     /// Leave no gaps in the numbers of the sheets, and never show an empty one while there is something on another.
@@ -317,49 +343,151 @@ impl App {
         self.selection.clear();
     }
 
-    /// Move all pieces close together, on as few sheets as possible.
+    /// The material a piece takes up, for fitting others around it and into its holes.
+    fn part_of(&self, ids: &[u64], edge: Option<&Path>, holes: bool) -> Part {
+        let near = |a: &BBox, b: &BBox| a.min.dist(b.min).max(a.max.dist(b.max)) < 0.5;
+        let quad = |o: &Object| vec![Path::new(o.corners().to_vec(), true)];
+        let of: Vec<&Object> = self.project.objects.iter().filter(|o| ids.contains(&o.id)).collect();
+        let on_bed = |o: &Object, q: &Path| q.transformed(&o.xf);
+        // The outline first, then what is cut out of it.
+        let mut cuts: Vec<Path> = edge.cloned().into_iter().collect();
+        let mut part = Part::default();
+        if edge.is_none() {
+            // Text, pictures and loose lines keep their whole rectangle.
+            let b = of.iter().fold(BBox::EMPTY, |b, o| b.union(&o.tight_bbox()));
+            return Part { areas: vec![vec![Path::rect(b.min.x, b.min.y, b.w(), b.h())]], lines: vec![] };
+        }
+        for o in of.iter().filter(|o| self.kind_of(o) == OpKind::Cut) {
+            for q in o.shape.subs().into_iter().flat_map(|s| s.iter()).flat_map(|s| &s.paths).map(|q| on_bed(o, q)) {
+                if !q.closed {
+                    part.lines.push(q);
+                } else if edge != Some(&q) {
+                    // An outline drawn twice must not turn the piece into a hole.
+                    let twice = cuts.iter().any(|c| near(&c.bbox(), &q.bbox()));
+                    if twice || !holes { part.areas.push(vec![q]) } else { cuts.push(q) }
+                }
+            }
+        }
+        let mut detail = 0;
+        for o in of.iter().filter(|o| self.kind_of(o) != OpKind::Cut) {
+            let Some(subs) = o.shape.subs() else {
+                part.areas.push(quad(o));
+                continue;
+            };
+            for s in subs.iter().filter(|s| !s.erase) {
+                let v: Vec<Path> = s.paths.iter().chain(s.ink.iter().flatten()).map(|q| on_bed(o, q)).collect();
+                let inside = edge.is_some_and(|e| v.iter().flat_map(|q| &q.pts).all(|q| e.contains(*q)) && !arrange::cross(std::slice::from_ref(e), &v));
+                if inside && cuts.len() < 2 {
+                    continue;
+                }
+                detail += v.iter().map(|q| q.pts.len()).sum::<usize>();
+                for q in v {
+                    // Whatever is burnt in a hole or beside the piece needs its place as well.
+                    if q.closed { part.areas.push(vec![q]) } else { part.lines.push(q) }
+                }
+            }
+        }
+        // Very fine engraving would take too long to look at line by line.
+        if detail > 5000 {
+            let hull = |q: &Path| Path::new(convex_hull(q.pts.clone()), true);
+            part.areas = part.areas.iter().flatten().map(|q| vec![hull(q)]).collect();
+            part.lines = part.lines.iter().map(hull).collect();
+        }
+        if !cuts.is_empty() {
+            part.areas.push(cuts);
+        }
+        part
+    }
+
+    /// Move all pieces close together, on as few sheets as possible. Rectangles are done at once, other shapes take a while.
     pub fn arrange_pieces(&mut self) {
+        if self.nesting.is_some() {
+            return;
+        }
         let units = self.units();
-        let sizes: Vec<(f64, f64)> = units.iter().map(|u| (u.1.w(), u.1.h())).collect();
-        let bed = p(self.settings.machine.bed_w, self.settings.machine.bed_h);
         let sheet = self.sheet();
         // On a sheet the gap is also kept to the edges, which are rarely perfectly straight or placed.
         let edge = if sheet.is_some() { self.piece_gap } else { 0.0 };
-        let area = sheet.map_or(bed, |s| s.max);
-        let Some(spots) = arrange::pack_sheets(&sizes, (area.x - 2.0 * edge, area.y - 2.0 * edge), self.piece_gap, self.turn_pieces) else {
-            let what = if sheet.is_some() { "sheet" } else { "bed" };
+        let area = sheet.map_or(p(self.settings.machine.bed_w, self.settings.machine.bed_h), |s| s.max);
+        // What lies in a hole must be cut before the hole, which is certain only within one step. Loose things would stick
+        // to the piece around them.
+        let mut cutting: Vec<u32> = self.project.objects.iter().filter(|o| self.kind_of(o) == OpKind::Cut).map(|o| o.step).collect();
+        cutting.sort();
+        cutting.dedup();
+        let one = cutting.len() == 1 && self.project.step(cutting[0]).is_some_and(|s| s.enabled);
+        let holes = one && self.project.objects.iter().all(|o| o.group != 0);
+        let parts = units.iter().map(|u| self.part_of(&u.0, u.2.as_ref(), holes)).collect();
+        let ask = Ask { parts, sheet: (area.x - 2.0 * edge, area.y - 2.0 * edge), gap: self.piece_gap, turn: self.turn_pieces };
+        let old = units.iter().fold(BBox::EMPTY, |b, u| b.union(&u.1)).min;
+        let (stop, (tx, rx)) = (Arc::new(AtomicBool::new(false)), std::sync::mpsc::channel());
+        let work = Nesting {
+            ids: units.into_iter().map(|u| u.0).collect(),
+            objects: self.project.objects.clone(),
+            area,
+            corner: if sheet.is_some() { Some(edge) } else { None },
+            old,
+            rows: nest::boxes(&ask),
+            stop: stop.clone(),
+            rx,
+        };
+        if !nest::worth(&ask) && work.rows.is_some() {
+            let rows = work.rows.clone();
+            return self.put_pieces(&work, rows);
+        }
+        std::thread::spawn(move || {
+            let _ = tx.send(nest::nest(&ask, &stop, NEST_TIME));
+        });
+        self.nesting = Some(work);
+    }
+
+    pub fn receive_nest(&mut self, ctx: &egui::Context) {
+        let Some(work) = self.nesting.take() else { return };
+        match work.rx.try_recv() {
+            Ok(v) => self.put_pieces(&work, v),
+            // Only a bug ends the search without an answer; the rows are still good.
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                let rows = work.rows.clone();
+                self.put_pieces(&work, rows);
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) if self.project.objects != work.objects => {
+                work.stop.store(true, Ordering::Relaxed);
+                self.toast(WARN, "Arranging was stopped because the design changed.");
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                self.nesting = Some(work);
+                ctx.request_repaint_after(Duration::from_millis(100));
+            }
+        }
+    }
+
+    fn put_pieces(&mut self, work: &Nesting, found: Option<Vec<Put>>) {
+        if self.project.objects != work.objects {
+            return self.toast(WARN, "Arranging was stopped because the design changed.");
+        }
+        let Some(spots) = found else {
+            let what = if work.corner.is_some() { "sheet" } else { "bed" };
             return self.toast(WARN, format!("At least one piece is larger than the {what}. A smaller gap or letting pieces turn may help."));
         };
-        let end = |n: Option<u32>| {
-            spots.iter().zip(&sizes).filter(|q| n.is_none_or(|n| q.0.0 == n)).fold(p(0.0, 0.0), |m, ((_, s), z)| {
-                let (w, h) = if s.turned { (z.1, z.0) } else { *z };
-                p(m.x.max(s.at.x + w), m.y.max(s.at.y + h))
-            })
-        };
-        let size = end(None);
+        let size = spots.iter().fold(p(0.0, 0.0), |m, s| p(m.x.max(s.area.max.x), m.y.max(s.area.max.y)));
         // Without a sheet, keep the front left corner where it is, as far as the bed allows.
-        let old = units.iter().fold(BBox::EMPTY, |b, u| b.union(&u.1));
-        let corner = match sheet {
-            Some(_) => p(edge, edge),
-            None => p(old.min.x.min(bed.x - size.x).max(0.0), old.min.y.min(bed.y - size.y).max(0.0)),
+        let corner = match work.corner {
+            Some(edge) => p(edge, edge),
+            None => p(work.old.x.min(work.area.x - size.x).max(0.0), work.old.y.min(work.area.y - size.y).max(0.0)),
         };
-        for ((ids, b), (n, s)) in units.iter().zip(&spots) {
-            let to = corner + s.at;
-            let t = if s.turned {
-                // A quarter turn about the front left corner leaves the piece to the left of it.
-                Affine::translate(-b.min.x, -b.min.y).then(Affine { a: 0.0, b: 1.0, c: -1.0, d: 0.0, e: 0.0, f: 0.0 }).then(Affine::translate(to.x + b.h(), to.y))
-            } else {
-                Affine::translate(to.x - b.min.x, to.y - b.min.y)
-            };
+        for (ids, s) in work.ids.iter().zip(&spots) {
+            let t = s.xf.then(Affine::translate(corner.x, corner.y));
             for o in self.project.objects.iter_mut().filter(|o| ids.contains(&o.id)) {
                 o.xf = o.xf.then(t);
-                o.sheet = *n;
+                o.sheet = s.sheet;
             }
         }
         self.show_sheet(0);
-        let count = spots.iter().map(|s| s.0).max().unwrap_or(0) + 1;
-        if count > 1 {
-            self.toast(GOOD, format!("The pieces need {count} sheets. You see the first one; switch under Pieces."));
+        let (last, used) = nest::score(&spots);
+        let saved = work.rows.as_ref().map(|r| nest::score(r)).filter(|r| r.0 == last).map_or(0.0, |r| (1.0 - used / r.1) * 100.0);
+        if last > 0 {
+            self.toast(GOOD, format!("The pieces need {} sheets. You see the first one; switch under Pieces.", last + 1));
+        } else if saved >= 1.0 {
+            self.toast(GOOD, format!("All pieces now fit on {:.0} × {:.0} mm, {saved:.0}% less than side by side", size.x, size.y));
         } else {
             self.toast(GOOD, format!("All pieces now fit on {:.0} × {:.0} mm", size.x, size.y));
         }
@@ -423,12 +551,30 @@ impl App {
                 }
             });
             ui.horizontal(|ui| {
-                if ui.button("Arrange to save material").clicked() {
+                if ui.add_enabled(self.nesting.is_none(), egui::Button::new("Arrange to save material")).clicked() {
                     self.arrange_pieces();
                 }
                 name(ui.add(DragValue::new(&mut self.piece_gap).range(0.0..=50.0).speed(0.05).max_decimals(1).prefix("gap ").suffix(" mm")), "Gap between pieces");
             });
-            ui.checkbox(&mut self.turn_pieces, "May turn pieces when arranging").on_hover_text("Saves more material. Leave it off if the direction of the wood grain matters.");
+            ui.horizontal(|ui| {
+                ui.label("Turn pieces");
+                let tip = "More freedom saves more material. Half turns keep the direction of the wood grain.";
+                let r = egui::ComboBox::from_id_salt("turn pieces").width(190.0).selected_text(self.turn_pieces.label()).show_ui(ui, |ui| {
+                    for t in Turn::ALL {
+                        ui.selectable_value(&mut self.turn_pieces, t, t.label());
+                    }
+                });
+                name(r.response.on_hover_text(tip), "Turn pieces when arranging");
+            });
+            if let Some(n) = &self.nesting {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label("Fitting the pieces together…");
+                    if ui.button("Stop").on_hover_text("Use the best arrangement found so far").clicked() {
+                        n.stop.store(true, Ordering::Relaxed);
+                    }
+                });
+            }
         });
     }
 }

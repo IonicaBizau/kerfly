@@ -1,6 +1,7 @@
 //! Ready-made designs to start from. All of them are drawn by code, so names, sizes and the thickness of the material can
 //! be changed before they are used.
 use crate::arrange;
+use crate::clipart;
 use crate::doc::*;
 use crate::geom::*;
 use crate::import;
@@ -8,13 +9,15 @@ use i_overlay::core::fill_rule::FillRule;
 use i_overlay::core::overlay_rule::OverlayRule;
 use i_overlay::float::single::SingleFloatOverlay;
 use std::f64::consts::{PI, TAU};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Cat {
     Engrave,
     Cut,
     Both,
+    /// Engraved on a cutting board or something else for the kitchen
+    Board,
 }
 
 /// A number the user can change.
@@ -44,19 +47,28 @@ pub struct Template {
     pub material: &'static str,
     /// Label and first value.
     pub text: Option<(&'static str, &'static str)>,
+    /// A smaller second line
+    pub second: Option<(&'static str, &'static str)>,
     pub fields: &'static [Field],
-    draw: fn(&mut Draw, &Opts),
+    draw: How,
+}
+
+enum How {
+    Code(fn(&mut Draw, &Opts)),
+    /// An arrangement of a piece of clipart and two texts
+    Board(fn(&mut Draw, &Opts, &str), &'static str),
 }
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct Opts {
     pub text: String,
+    pub second: String,
     pub n: Vec<f64>,
 }
 
 impl Template {
     pub fn opts(&self) -> Opts {
-        Opts { text: self.text.map_or(String::new(), |t| t.1.into()), n: self.fields.iter().map(|f| f.value).collect() }
+        Opts { text: self.text.map_or(String::new(), |t| t.1.into()), second: self.second.map_or(String::new(), |t| t.1.into()), n: self.fields.iter().map(|f| f.value).collect() }
     }
     /// Its parts slot together, so it must never be scaled.
     pub fn exact(&self) -> bool {
@@ -73,20 +85,41 @@ impl Template {
             }
         }
         let mut d = Draw::default();
-        (self.draw)(&mut d, &o);
+        match self.draw {
+            How::Code(f) => f(&mut d, &o),
+            How::Board(f, clip) => f(&mut d, &o, clip),
+        }
         d.finish(bed)
     }
 }
 
-pub const TEMPLATES: &[Template] = &[
+/// Everything in the gallery: the designs below, then every board layout with every motif.
+pub static TEMPLATES: LazyLock<Vec<Template>> = LazyLock::new(|| {
+    let boards = BOARD_MOTIFS.iter().flat_map(|(name, clip, text, second)| {
+        BOARD_LAYOUTS.iter().map(move |l| Template {
+            name: format!("{name}, {}", l.name).leak(),
+            about: l.about,
+            cat: Cat::Board,
+            material: "Solid wood",
+            text: Some(("Text", text)),
+            second: Some(("Second line", second)),
+            fields: l.fields,
+            draw: How::Board(l.draw, clip),
+        })
+    });
+    DESIGNS.into_iter().chain(boards).collect()
+});
+
+const DESIGNS: [Template; 19] = [
     Template {
         name: "First burn",
         about: "A small piece that engraves, draws and cuts in a few minutes. The best first burn on a new material.",
         cat: Cat::Both,
         material: "Plywood 3 mm",
         text: None,
+        second: None,
         fields: &[],
-        draw: first_burn,
+        draw: How::Code(first_burn),
     },
     Template {
         name: "Keyring",
@@ -94,8 +127,9 @@ pub const TEMPLATES: &[Template] = &[
         cat: Cat::Both,
         material: "Plywood 3 mm",
         text: Some(("Name", "Alex")),
+        second: None,
         fields: &[mm("Length", 65.0, 40.0, 120.0), mm("Height", 25.0, 15.0, 50.0)],
-        draw: keyring,
+        draw: How::Code(keyring),
     },
     Template {
         name: "Door sign",
@@ -103,8 +137,9 @@ pub const TEMPLATES: &[Template] = &[
         cat: Cat::Both,
         material: "Plywood 3 mm",
         text: Some(("Text", "Welcome")),
+        second: None,
         fields: &[mm("Width", 200.0, 100.0, 380.0), mm("Height", 85.0, 50.0, 200.0)],
-        draw: door_sign,
+        draw: How::Code(door_sign),
     },
     Template {
         name: "Four coasters",
@@ -112,8 +147,9 @@ pub const TEMPLATES: &[Template] = &[
         cat: Cat::Both,
         material: "Plywood 3 mm",
         text: None,
+        second: None,
         fields: &[mm("Diameter", 95.0, 60.0, 120.0)],
-        draw: coasters,
+        draw: How::Code(coasters),
     },
     Template {
         name: "Box with lid",
@@ -121,8 +157,9 @@ pub const TEMPLATES: &[Template] = &[
         cat: Cat::Both,
         material: "Plywood 3 mm",
         text: Some(("Text on the lid", "Treasures")),
+        second: None,
         fields: &[mm("Width", 120.0, 40.0, 400.0), mm("Depth", 80.0, 40.0, 400.0), mm("Height", 50.0, 25.0, 300.0), mm(THICKNESS, 3.0, 1.5, 10.0)],
-        draw: lid_box,
+        draw: How::Code(lid_box),
     },
     Template {
         name: "Pen holder",
@@ -130,8 +167,9 @@ pub const TEMPLATES: &[Template] = &[
         cat: Cat::Both,
         material: "Plywood 3 mm",
         text: Some(("Text on the front", "Pens")),
+        second: None,
         fields: &[mm("Width", 75.0, 50.0, 200.0), mm("Depth", 75.0, 50.0, 200.0), mm("Height", 100.0, 60.0, 200.0), mm(THICKNESS, 3.0, 1.5, 6.0)],
-        draw: pen_holder,
+        draw: How::Code(pen_holder),
     },
     Template {
         name: "Desk name plate",
@@ -139,8 +177,9 @@ pub const TEMPLATES: &[Template] = &[
         cat: Cat::Both,
         material: "Plywood 3 mm",
         text: Some(("Name", "Alex Smith")),
+        second: None,
         fields: &[mm("Width", 180.0, 100.0, 380.0), mm("Height", 50.0, 35.0, 120.0), mm(THICKNESS, 3.0, 1.5, 10.0)],
-        draw: name_plate,
+        draw: How::Code(name_plate),
     },
     Template {
         name: "Tic-tac-toe",
@@ -148,8 +187,9 @@ pub const TEMPLATES: &[Template] = &[
         cat: Cat::Both,
         material: "Plywood 3 mm",
         text: None,
+        second: None,
         fields: &[mm("Board size", 110.0, 80.0, 200.0)],
-        draw: tic_tac_toe,
+        draw: How::Code(tic_tac_toe),
     },
     Template {
         name: "Gift tags",
@@ -157,8 +197,9 @@ pub const TEMPLATES: &[Template] = &[
         cat: Cat::Both,
         material: "Paper / card",
         text: Some(("Text", "For you")),
+        second: None,
         fields: &[mm("Width", 42.0, 30.0, 80.0), mm("Height", 72.0, 50.0, 120.0)],
-        draw: gift_tags,
+        draw: How::Code(gift_tags),
     },
     Template {
         name: "Bookmark",
@@ -166,8 +207,9 @@ pub const TEMPLATES: &[Template] = &[
         cat: Cat::Both,
         material: "Paper / card",
         text: None,
+        second: None,
         fields: &[mm("Length", 150.0, 100.0, 200.0)],
-        draw: bookmark,
+        draw: How::Code(bookmark),
     },
     Template {
         name: "Ruler, 15 cm",
@@ -175,8 +217,9 @@ pub const TEMPLATES: &[Template] = &[
         cat: Cat::Both,
         material: "Plywood 3 mm",
         text: None,
+        second: None,
         fields: &[],
-        draw: ruler,
+        draw: How::Code(ruler),
     },
     Template {
         name: "Christmas ornaments",
@@ -184,8 +227,9 @@ pub const TEMPLATES: &[Template] = &[
         cat: Cat::Both,
         material: "Plywood 3 mm",
         text: None,
+        second: None,
         fields: &[mm("Size", 75.0, 50.0, 120.0)],
-        draw: ornaments,
+        draw: How::Code(ornaments),
     },
     Template {
         name: "Jigsaw puzzle",
@@ -193,8 +237,9 @@ pub const TEMPLATES: &[Template] = &[
         cat: Cat::Cut,
         material: "Plywood 3 mm",
         text: None,
+        second: None,
         fields: &[mm("Width", 150.0, 60.0, 380.0), mm("Height", 100.0, 60.0, 380.0), count("Pieces across", 5.0, 2.0, 15.0), count("Pieces down", 4.0, 2.0, 15.0)],
-        draw: jigsaw,
+        draw: How::Code(jigsaw),
     },
     Template {
         name: "Leaf earrings",
@@ -202,8 +247,9 @@ pub const TEMPLATES: &[Template] = &[
         cat: Cat::Cut,
         material: "Plywood 3 mm",
         text: None,
+        second: None,
         fields: &[mm("Length", 50.0, 30.0, 80.0)],
-        draw: earrings,
+        draw: How::Code(earrings),
     },
     Template {
         name: "Mandala",
@@ -211,8 +257,9 @@ pub const TEMPLATES: &[Template] = &[
         cat: Cat::Engrave,
         material: "Plywood 3 mm",
         text: None,
+        second: None,
         fields: &[mm("Diameter", 100.0, 40.0, 300.0)],
-        draw: |d, o| d.engrave("Mandala", mandala(p(0.0, 0.0), o.n[0] / 2.0)),
+        draw: How::Code(|d, o| d.engrave("Mandala", mandala(p(0.0, 0.0), o.n[0] / 2.0))),
     },
     Template {
         name: "Mountains",
@@ -220,8 +267,9 @@ pub const TEMPLATES: &[Template] = &[
         cat: Cat::Engrave,
         material: "Plywood 3 mm",
         text: None,
+        second: None,
         fields: &[mm("Diameter", 110.0, 60.0, 300.0)],
-        draw: |d, o| d.engrave("Mountains", mountains(o.n[0] / 2.0)),
+        draw: How::Code(|d, o| d.engrave("Mountains", mountains(o.n[0] / 2.0))),
     },
     Template {
         name: "Compass rose",
@@ -229,8 +277,9 @@ pub const TEMPLATES: &[Template] = &[
         cat: Cat::Engrave,
         material: "Plywood 3 mm",
         text: None,
+        second: None,
         fields: &[mm("Diameter", 100.0, 50.0, 300.0)],
-        draw: |d, o| d.engrave("Compass rose", compass(o.n[0] / 2.0)),
+        draw: How::Code(|d, o| d.engrave("Compass rose", compass(o.n[0] / 2.0))),
     },
     Template {
         name: "Initial in a wreath",
@@ -238,12 +287,13 @@ pub const TEMPLATES: &[Template] = &[
         cat: Cat::Engrave,
         material: "Plywood 3 mm",
         text: Some(("Letters", "K")),
+        second: None,
         fields: &[mm("Diameter", 90.0, 40.0, 300.0)],
-        draw: |d, o| {
+        draw: How::Code(|d, o| {
             let r = o.n[0] / 2.0;
             d.engrave("Wreath", wreath(p(0.0, 0.0), r));
             d.text(&o.text, BBox::new(p(-r * 0.46, -r * 0.46), p(r * 0.46, r * 0.46)), true);
-        },
+        }),
     },
     Template {
         name: "Kitchen motto",
@@ -251,8 +301,9 @@ pub const TEMPLATES: &[Template] = &[
         cat: Cat::Engrave,
         material: "Solid wood",
         text: Some(("Text", "Made with love")),
+        second: None,
         fields: &[mm("Width", 140.0, 60.0, 380.0)],
-        draw: motto,
+        draw: How::Code(motto),
     },
 ];
 
@@ -291,10 +342,36 @@ impl Draw {
     }
     /// Text as large as the area allows. It stays text, so it can still be edited.
     fn text(&mut self, t: &str, area: BBox, bold: bool) {
+        self.text_in(t, area, import::default_font(), bold, false);
+    }
+    /// The same in a serif font, for boards.
+    fn serif(&mut self, t: &str, area: BBox, bold: bool) {
+        static FONT: LazyLock<String> = LazyLock::new(|| {
+            let have = import::font_families();
+            ["Georgia", "Palatino Linotype", "Times New Roman", "DejaVu Serif", "Liberation Serif", "Noto Serif"].iter().find(|n| have.iter().any(|h| h == *n)).map_or_else(import::default_font, |n| n.to_string())
+        });
+        self.text_in(t, area, FONT.clone(), bold, !bold);
+    }
+    /// A piece of clipart, as large as the area allows and in the middle of it. Gives back the space it takes.
+    fn clip(&mut self, id: &str, area: BBox, flip: bool) -> BBox {
+        let Some(q) = clipart::find(id) else { return area };
+        let fit = |d: &clipart::Drawing| (area.w() / d.area.0).min(area.h() / d.area.1);
+        let first = &q.sizes[0];
+        let d = q.at(first.size * fit(first));
+        let (k, c) = (fit(d), area.center());
+        let xf = Affine::translate(-d.area.0 / 2.0, -d.area.1 / 2.0).then(Affine::scale(if flip { -k } else { k }, k)).then(Affine::translate(c.x, c.y));
+        self.add(OpKind::Score, &q.name, xf, Shape::Vector(Arc::new(vec![Sub { paths: d.paths(), ..Default::default() }])));
+        if let Some(o) = self.pieces.last_mut().and_then(|q| q.1.last_mut()) {
+            o.1.clip = id.into();
+        }
+        let half = p(d.area.0 * k / 2.0, d.area.1 * k / 2.0);
+        BBox::new(c - half, c + half)
+    }
+    fn text_in(&mut self, t: &str, area: BBox, font: String, bold: bool, italic: bool) {
         if t.trim().is_empty() {
             return;
         }
-        let mut spec = TextSpec { text: t.trim().into(), font: import::default_font(), size: 10.0, bold, italic: false };
+        let mut spec = TextSpec { text: t.trim().into(), font, size: 10.0, bold, italic, ..Default::default() };
         let size = |s: &TextSpec| import::text(s).iter().fold(BBox::EMPTY, |b, s| b.union(&s.bbox()));
         let b = size(&spec);
         if b.is_empty() || b.w() <= 0.0 || b.h() <= 0.0 {
@@ -440,7 +517,7 @@ fn bar(a: P, b: P, width: f64) -> Path {
 
 /// Letters that are part of a drawing.
 fn letters(t: &str, c: P, height: f64) -> Vec<Sub> {
-    let mut v = import::text(&TextSpec { text: t.into(), font: import::default_font(), size: height * 1.4, bold: false, italic: false });
+    let mut v = import::text(&TextSpec { text: t.into(), font: import::default_font(), size: height * 1.4, ..Default::default() });
     let m = v.iter().fold(BBox::EMPTY, |b, s| b.union(&s.bbox())).center();
     let xf = Affine::translate(c.x - m.x, c.y - m.y);
     for q in v.iter_mut().flat_map(|s| s.paths.iter_mut().chain(s.ink.iter_mut().flatten())) {
@@ -934,6 +1011,160 @@ fn pen_holder(d: &mut Draw, o: &Opts) {
     }
 }
 
+// ---------------------------------------------------------------- cutting boards
+
+struct Layout {
+    name: &'static str,
+    about: &'static str,
+    /// The smallest width keeps the lines of the clipart apart.
+    fields: &'static [Field],
+    draw: fn(&mut Draw, &Opts, &str),
+}
+
+/// Name, clipart and the first texts
+const BOARD_MOTIFS: [(&str, &str, &str, &str); 25] = [
+    ("Spoon and fork", "toolset-1", "The Smiths", "Est. 2026"),
+    ("Crossed knives", "toolset-2", "Chef Alex", "Handle with care"),
+    ("Whisk and spoon", "toolset-3", "Anna's Kitchen", "Baked with love"),
+    ("Baking bowl", "toolset-12", "Home Bakery", "Fresh every day"),
+    ("Chef's hat", "cookware-5", "Head Chef", "Taste everything twice"),
+    ("Cooking pot", "cookware-1", "Grandma's Kitchen", "Always open"),
+    ("Mortar", "cookware-8", "Spice of Life", "Ground by hand"),
+    ("Coffee cup", "drink-8", "Coffee First", "Then everything else"),
+    ("Wine and grapes", "drink-12", "Wine & Cheese", "Good friends, good evenings"),
+    ("Champagne", "drink-7", "Anna & Alex", "Our wedding day"),
+    ("Beer mug", "drink-4", "Cheers!", "The house bar"),
+    ("Bread", "food-1", "Fresh Bread", "Still warm"),
+    ("Cheese", "food-9", "Say Cheese", "Slice and share"),
+    ("Cupcake", "food-5", "Sweet Things", "One more is fine"),
+    ("Pizza", "food-10", "Pizza Night", "Every Friday"),
+    ("Hen", "farm-3", "Farm Fresh", "Good morning"),
+    ("Pig", "farm-1", "The Smokehouse", "Low and slow"),
+    ("Cow", "farm-2", "Butcher's Best", "Prime cuts"),
+    ("Grill tools", "grill-5", "Grill Master", "Licensed to grill"),
+    ("Kettle grill", "grill-1", "Garden Grill", "Summer is here"),
+    ("Tomato", "vegetable-2", "From the Garden", "Picked today"),
+    ("Carrots", "vegetable-13", "Farm to Table", "Homegrown"),
+    ("Basil", "basil-sprig", "Fresh Herbs", "A pinch of green"),
+    ("Olive branch", "olive-branch-sprig", "Buon Appetito", "Family table"),
+    ("Rosemary", "rosemary-bouquet", "Family Recipes", "Made to be shared"),
+];
+
+const BOARD_LAYOUTS: [Layout; 10] = [
+    Layout { name: "name below", about: "A picture with a name and a line below it.", fields: &[mm("Width", 150.0, 110.0, 380.0)], draw: board_below },
+    Layout { name: "name beside", about: "A low, wide arrangement for the edge of a long board.", fields: &[mm("Width", 200.0, 135.0, 380.0)], draw: board_beside },
+    Layout { name: "round", about: "Like a stamp. Also good on round boards and trivets.", fields: &[mm("Diameter", 150.0, 125.0, 380.0)], draw: board_round },
+    Layout { name: "framed", about: "A picture and a name in a double frame.", fields: &[mm("Width", 190.0, 145.0, 380.0)], draw: board_framed },
+    Layout { name: "both sides", about: "The name in the middle, a picture on each side.", fields: &[mm("Width", 240.0, 185.0, 380.0)], draw: board_sides },
+    Layout { name: "ribbon", about: "The name stands on a ribbon below the picture.", fields: &[mm("Width", 160.0, 125.0, 380.0)], draw: board_ribbon },
+    Layout { name: "recipe", about: "A heading and lines to write a recipe on.", fields: &[mm("Width", 190.0, 175.0, 380.0), count("Lines", 8.0, 3.0, 12.0)], draw: board_recipe },
+    Layout { name: "corners", about: "For a whole board: a picture in every corner of a frame.", fields: &[mm("Width", 260.0, 195.0, 380.0)], draw: board_corners },
+    Layout { name: "row of three", about: "Three pictures in a row above the name.", fields: &[mm("Width", 210.0, 170.0, 380.0)], draw: board_row },
+    Layout { name: "divider", about: "The name above, a line with the picture in the middle, a short text below.", fields: &[mm("Width", 190.0, 165.0, 380.0)], draw: board_divider },
+];
+
+/// An area by its middle, width and height.
+fn around(x: f64, y: f64, w: f64, h: f64) -> BBox {
+    BBox::new(p(x - w / 2.0, y - h / 2.0), p(x + w / 2.0, y + h / 2.0))
+}
+fn stroke(a: P, b: P) -> Path {
+    Path::new(vec![a, b], false)
+}
+
+fn board_below(d: &mut Draw, o: &Opts, id: &str) {
+    let w = o.n[0];
+    let y = d.clip(id, around(0.0, 0.0, w * 0.45, w * 0.45), false).min.y;
+    d.serif(&o.text, around(0.0, y - w * 0.13, w, w * 0.14), true);
+    d.serif(&o.second, around(0.0, y - w * 0.255, w * 0.55, w * 0.05), false);
+    d.lines("lines", [-1.0, 1.0].map(|f| stroke(p(f * w * 0.32, y - w * 0.255), p(f * w * 0.5, y - w * 0.255))).to_vec());
+}
+
+fn board_beside(d: &mut Draw, o: &Opts, id: &str) {
+    let w = o.n[0];
+    let b = d.clip(id, around(0.0, 0.0, w * 0.36, w * 0.36), false);
+    let (l, r) = (b.max.x + w * 0.05, b.max.x + w * 0.64);
+    d.serif(&o.text, BBox::new(p(l, w * 0.005), p(r, w * 0.14)), true);
+    d.lines("line", vec![stroke(p(l, -w * 0.03), p(r, -w * 0.03))]);
+    d.serif(&o.second, BBox::new(p(l, -w * 0.12), p(r, -w * 0.065)), false);
+}
+
+fn board_round(d: &mut Draw, o: &Opts, id: &str) {
+    let r = o.n[0] / 2.0;
+    d.lines("ring", vec![disc(p(0.0, 0.0), r), disc(p(0.0, 0.0), r * 0.95)]);
+    d.clip(id, around(0.0, r * 0.38, r * 0.8, r * 0.8), false);
+    d.serif(&o.text, around(0.0, -r * 0.24, r * 1.6, r * 0.26), true);
+    d.serif(&o.second, around(0.0, -r * 0.52, r * 1.2, r * 0.12), false);
+    d.engrave("stars", [-0.2, 0.0, 0.2].map(|x| dark(vec![star(p(x * r, -r * 0.73), 5, r * 0.055, r * 0.024)])).to_vec());
+}
+
+fn board_framed(d: &mut Draw, o: &Opts, id: &str) {
+    let w = o.n[0];
+    let (h, g) = (w * 0.74, w * 0.02);
+    d.lines("frame", vec![plaque(-w / 2.0, -h / 2.0, w, h, w * 0.05), plaque(g - w / 2.0, g - h / 2.0, w - 2.0 * g, h - 2.0 * g, w * 0.05)]);
+    d.clip(id, around(0.0, w * 0.14, w * 0.35, w * 0.35), false);
+    d.serif(&o.text, around(0.0, -w * 0.135, w * 0.8, w * 0.12), true);
+    d.serif(&o.second, around(0.0, -w * 0.265, w * 0.6, w * 0.05), false);
+}
+
+fn board_sides(d: &mut Draw, o: &Opts, id: &str) {
+    let w = o.n[0];
+    let side = w * 0.26;
+    for f in [-1.0, 1.0] {
+        d.clip(id, around(f * (w - side) / 2.0, 0.0, side, side), f > 0.0);
+    }
+    d.serif(&o.text, around(0.0, w * 0.025, w * 0.42, w * 0.11), true);
+    d.serif(&o.second, around(0.0, -w * 0.07, w * 0.36, w * 0.04), false);
+}
+
+fn board_ribbon(d: &mut Draw, o: &Opts, id: &str) {
+    let w = o.n[0];
+    let b = d.clip("badge-15", around(0.0, 0.0, w, w), false);
+    // The front of the ribbon is a little above the middle of the whole
+    let y = b.max.y - w * 0.12;
+    d.serif(&o.text, around(0.0, y, w * 0.58, w * 0.13), true);
+    d.clip(id, around(0.0, b.max.y + w * 0.23, w * 0.4, w * 0.4), false);
+    d.serif(&o.second, around(0.0, b.min.y - w * 0.05, w * 0.6, w * 0.05), false);
+}
+
+fn board_recipe(d: &mut Draw, o: &Opts, id: &str) {
+    let w = o.n[0];
+    let b = d.clip(id, around(-w * 0.36, 0.0, w * 0.27, w * 0.27), false);
+    let l = b.max.x + w * 0.04;
+    d.serif(&o.text, BBox::new(p(l, -w * 0.02), p(w / 2.0, w * 0.1)), true);
+    d.serif(&o.second, BBox::new(p(l, -w * 0.1), p(w / 2.0, -w * 0.05)), false);
+    let y = b.min.y - w * 0.05;
+    let mut v = vec![stroke(p(-w / 2.0, y), p(w / 2.0, y)), stroke(p(-w / 2.0, y - w * 0.012), p(w / 2.0, y - w * 0.012))];
+    v.extend((1..=o.n[1] as usize).map(|i| y - w * 0.075 * i as f64 - w * 0.012).map(|y| stroke(p(-w / 2.0, y), p(w / 2.0, y))));
+    d.lines("lines", v);
+}
+
+fn board_corners(d: &mut Draw, o: &Opts, id: &str) {
+    let w = o.n[0];
+    let (h, g, side) = (w * 0.68, w * 0.02, w * 0.245);
+    d.lines("frame", vec![rounded(-w / 2.0, -h / 2.0, w, h, w * 0.05), rounded(g - w / 2.0, g - h / 2.0, w - 2.0 * g, h - 2.0 * g, w * 0.035)]);
+    for (x, y) in [(-1.0, 1.0), (1.0, 1.0), (-1.0, -1.0), (1.0, -1.0)] {
+        d.clip(id, around(x * (w / 2.0 - 2.2 * g - side / 2.0), y * (h / 2.0 - 2.2 * g - side / 2.0), side, side), x > 0.0);
+    }
+    d.serif(&o.text, around(0.0, w * 0.02, w * 0.36, w * 0.12), true);
+    d.serif(&o.second, around(0.0, -w * 0.075, w * 0.32, w * 0.035), false);
+}
+
+fn board_row(d: &mut Draw, o: &Opts, id: &str) {
+    let w = o.n[0];
+    let y = [-0.36, 0.0, 0.36].map(|x| d.clip(id, around(x * w, 0.0, w * 0.28, w * 0.28), false).min.y)[0];
+    d.serif(&o.text, around(0.0, y - w * 0.1, w, w * 0.11), true);
+    d.serif(&o.second, around(0.0, y - w * 0.2, w * 0.7, w * 0.045), false);
+}
+
+fn board_divider(d: &mut Draw, o: &Opts, id: &str) {
+    let w = o.n[0];
+    let b = d.clip(id, around(0.0, 0.0, w * 0.29, w * 0.29), false);
+    let x = b.max.x + w * 0.04;
+    d.lines("lines", [-1.0, 1.0].into_iter().flat_map(|f| [0.0, -w * 0.012].map(|y| stroke(p(f * x, y), p(f * w / 2.0, y)))).collect());
+    d.serif(&o.text, around(0.0, b.max.y + w * 0.1, w, w * 0.13), true);
+    d.serif(&o.second, around(0.0, b.min.y - w * 0.065, w * 0.8, w * 0.06), false);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -974,21 +1205,21 @@ mod tests {
 
     #[test]
     fn every_design_is_sound() {
-        for t in TEMPLATES {
+        for t in TEMPLATES.iter() {
             let mut all = vec![t.opts()];
             // Also with every number at its limits, and with difficult text.
-            all.push(Opts { text: "Ünïcode & <very> long name".into(), n: t.fields.iter().map(|f| f.min).collect() });
-            all.push(Opts { text: " ".into(), n: t.fields.iter().map(|f| f.max).collect() });
+            all.push(Opts { text: "Ünïcode & <very> long name".into(), second: "Ünïcode & <very> long second line".into(), n: t.fields.iter().map(|f| f.min).collect() });
+            all.push(Opts { text: " ".into(), second: String::new(), n: t.fields.iter().map(|f| f.max).collect() });
             for (k, o) in all.iter().enumerate() {
                 let v = t.build(o, BED);
                 assert!(!v.is_empty(), "{}", t.name);
                 let has = |f: fn(OpKind) -> bool| v.iter().any(|q| f(q.0));
-                assert!(k == 2 || (has(|k| k.is_raster()), has(|k| k == OpKind::Cut)) == (t.cat != Cat::Cut, t.cat != Cat::Engrave), "{}", t.name);
+                assert!(k == 2 || (has(|k| k.is_raster()), has(|k| k == OpKind::Cut)) == (t.cat != Cat::Cut, matches!(t.cat, Cat::Both | Cat::Cut)), "{}", t.name);
                 let pieces: Vec<&(OpKind, Object)> = v.iter().filter(|q| q.0 == OpKind::Cut).collect();
                 for (kind, o) in &v {
                     assert!(o.xf.is_finite() && o.shape.subs().unwrap().iter().flat_map(|s| &s.paths).flat_map(|q| &q.pts).all(|q| q.x.is_finite() && q.y.is_finite()));
                     let on = pieces.iter().find(|q| q.1.group == o.group);
-                    if *kind != OpKind::Cut && t.cat != Cat::Engrave {
+                    if *kind != OpKind::Cut && matches!(t.cat, Cat::Both | Cat::Cut) {
                         // Everything drawn on a piece stays on it, clear of its edge and holes.
                         let on = on.unwrap_or_else(|| panic!("{}: {} is on no piece", t.name, o.name));
                         let lines = |o: &Object| -> Vec<Path> { o.shape.subs().unwrap().iter().filter(|s| !s.erase).flat_map(|s| &s.paths).map(|q| q.transformed(&o.xf)).collect() };
@@ -1017,10 +1248,46 @@ mod tests {
         }
     }
 
+    /// Nothing on a board touches anything else, and the clipart keeps its lines apart at every size.
+    #[test]
+    fn boards_are_tidy() {
+        let mut names = std::collections::HashSet::new();
+        assert!(TEMPLATES.iter().all(|t| names.insert(t.name)));
+        let boards: Vec<&Template> = TEMPLATES.iter().filter(|t| t.cat == Cat::Board).collect();
+        assert_eq!(boards.len(), 250);
+        for t in boards {
+            for w in [t.fields[0].value, t.fields[0].min, t.fields[0].max] {
+                let mut o = t.opts();
+                o.n[0] = w;
+                let v = t.build(&o, BED);
+                let all = v.iter().fold(BBox::EMPTY, |b, o| b.union(&o.1.bbox()));
+                assert!(all.w() < w * 1.03 && all.h() < w * 1.5, "{} {w}: {all:?}", t.name);
+                assert_eq!(v.iter().filter(|q| matches!(q.1.shape, Shape::Text(..))).count(), 2, "{}", t.name);
+                let clips: Vec<&Object> = v.iter().map(|q| &q.1).filter(|o| !o.clip.is_empty()).collect();
+                assert!(!clips.is_empty(), "{}", t.name);
+                for (i, o) in v.iter().map(|q| &q.1).enumerate() {
+                    if !o.clip.is_empty() {
+                        let b = o.bbox();
+                        assert!(clipart::find(&o.clip).unwrap().closest(b.w().max(b.h())) > clipart::TIGHT - 0.01, "{} {w}: {} is too fine", t.name, o.name);
+                    }
+                    // Frames and the ribbon lie around others.
+                    let apart = |o: &Object| !["frame", "ring", "Wide ribbon"].contains(&o.name.as_str());
+                    for q in v[..i].iter().map(|q| &q.1).filter(|q| apart(q) && apart(o)) {
+                        // Rules stand on both sides of a text, so each counts by itself.
+                        let parts = |o: &Object| -> Vec<BBox> {
+                            if o.name.starts_with("line") { o.shape.subs().unwrap().iter().flat_map(|s| &s.paths).map(|q| q.transformed(&o.xf).bbox()).collect() } else { vec![o.bbox()] }
+                        };
+                        assert!(parts(q).iter().all(|a| parts(o).iter().all(|b| !a.intersects(b))), "{} {w}: {} touches {}", t.name, q.name, o.name);
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn texts_and_sizes_are_used() {
         let t = TEMPLATES.iter().find(|t| t.name == "Keyring").unwrap();
-        let v = t.build(&Opts { text: "Mia".into(), n: vec![80.0, 30.0] }, BED);
+        let v = t.build(&Opts { text: "Mia".into(), second: String::new(), n: vec![80.0, 30.0] }, BED);
         let cut = v.iter().find(|q| q.0 == OpKind::Cut).unwrap();
         assert!((cut.1.bbox().w() - 80.0).abs() < 1e-6 && (cut.1.bbox().h() - 30.0).abs() < 1e-6);
         assert!(v.iter().any(|q| matches!(&q.1.shape, Shape::Text(s, _) if s.text == "Mia")));

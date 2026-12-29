@@ -1,0 +1,53 @@
+{
+  "name": "Grapevine",
+  "about": "grape vine wine leaves fruit",
+  "stem": 0.018,
+  "twigs": 1,
+  "bunch": 3,
+  "along": [
+    {
+      "part": "cluster",
+      "size": 0.24,
+      "width": 0.6,
+      "spacing": 0.33,
+      "side": "inner",
+      "angle": 82,
+      "stalk": 0.03,
+      "from": 0.22,
+      "to": 0.85,
+      "count": 5,
+      "only": [
+        "corner",
+        "border",
+        "divider",
+        "wreath",
+        "laurel",
+        "heart",
+        "frame",
+        "sprig"
+      ]
+    },
+    {
+      "part": "palm_leaf",
+      "size": 0.21,
+      "width": 0.98,
+      "spacing": 0.16,
+      "side": "alternate",
+      "angle": 56,
+      "stalk": 0.03,
+      "from": 0.12,
+      "count": 5
+    }
+  ],
+  "tip": [
+    {
+      "part": "palm_leaf",
+      "size": 0.18,
+      "width": 0.98,
+      "spacing": 0.1,
+      "side": "alternate",
+      "angle": 40,
+      "count": 5
+    }
+  ]
+}

@@ -43,6 +43,8 @@ pub struct Job {
     /// Area travelled by the head, including run-up beside engravings.
     pub travel: BoxOpt,
     pub seconds: f64,
+    /// Seconds of engraving, and of outlines
+    pub parts: [f64; 2],
     /// Elapsed time after every 64th move.
     pub(crate) ticks: Vec<f32>,
     pub hull: Vec<P>,
@@ -98,6 +100,7 @@ impl Job {
         let link = (m.baud as f64 / 10.0).max(100.0);
         self.ticks.clear();
         let mut total = 0.0;
+        let (mut parts, mut ev, mut kind) = ([0.0; 2], 0, 1);
         let mut pos = self.moves.first().map(|m| m.p()).unwrap_or_default();
         let mut done = 0usize;
         // Chunks keep memory flat on multi-million-move photos; stopping at a chunk edge costs nothing noticeable.
@@ -145,14 +148,24 @@ impl Job {
                 let peak = peak2.sqrt();
                 let ramps = ((peak2 - entry[i]) + (peak2 - entry[i + 1])) / (2.0 * a);
                 let t = (2.0 * peak - v0 - v1).max(0.0) / a + (l - ramps).max(0.0) / peak;
-                total += if l > 0.0 { t.max(11.0 / link) } else { 0.0 };
+                let mut t = if l > 0.0 { t.max(11.0 / link) } else { 0.0 };
+                while let Some((_, e)) = self.events.get(ev).filter(|e| e.0 <= done + i) {
+                    match e {
+                        Event::Step { kind: k, .. } => kind = if k.is_raster() { 0 } else { 1 },
+                        // Heads move up and down slowly.
+                        Event::Z(d) => t += d.abs() / 8.0,
+                    }
+                    ev += 1;
+                }
+                total += t;
+                parts[kind] += t;
                 if (done + i) % TICK == 0 {
                     self.ticks.push(total as f32);
                 }
             }
             done += n;
         }
-        self.seconds = total;
+        (self.seconds, self.parts) = (total, parts);
     }
 
     pub fn time_at(&self, index: usize) -> f64 {
@@ -314,7 +327,8 @@ impl Iterator for Gcode<'_> {
                 }
                 2 => {
                     self.stage = 3;
-                    self.out.extend(["M5S0", "M9"].map(String::from));
+                    // The dwell is answered only after every move before it has been carried out.
+                    self.out.extend(["S0", "M5", "G4P0.1", "M9"].map(String::from));
                 }
                 _ => return None,
             }

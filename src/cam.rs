@@ -32,7 +32,7 @@ pub fn build(prj: &Project, m: &Machine, on_bed: bool, cancel: &AtomicBool) -> R
         if objs.is_empty() {
             continue;
         }
-        job.event(Event::Step { name: st.name.clone(), kind: st.kind, dynamic: true, air: st.air });
+        job.event(Event::Step { name: st.name.clone(), kind: st.kind, dynamic: !prj.constant_power, air: st.air });
         if st.kind.is_raster() {
             engrave(&mut job, &objs, &st, m, on_bed, cancel)?;
         } else {
@@ -363,9 +363,12 @@ fn trace(job: &mut Job, objs: &[&Object], st: &Step, m: &Machine, cancel: &Atomi
     let paths = order_paths(join_paths(paths, 0.01), job.end(), cancel)?;
     let feed = st.speed.min(m.max_feed[0].max(m.max_feed[1]));
     let s = power(st.power);
+    let lowers = st.z_step > 0.0 && m.has_z;
     for pass in 0..st.passes {
+        // A single outline runs straight on into its next pass, which already covers the closing point.
+        let flows = paths.len() == 1 && pass + 1 < st.passes && !lowers;
         for q in &paths {
-            follow(job, q, feed, s, st.tabs, st.tab_width);
+            follow(job, q, feed, s, st.tabs, st.tab_width, if flows { 0.0 } else { st.overcut });
         }
         if st.z_step > 0.0 && m.has_z && pass + 1 < st.passes {
             job.event(Event::Z(-st.z_step));
@@ -377,7 +380,8 @@ fn trace(job: &mut Job, objs: &[&Object], st: &Step, m: &Machine, cancel: &Atomi
     Ok(())
 }
 
-pub fn follow(job: &mut Job, q: &Path, feed: f64, s: u16, tabs: u32, tab_w: f64) {
+/// `over`: how far to go on past the closing point of a closed path, at most one more lap.
+pub fn follow(job: &mut Job, q: &Path, feed: f64, s: u16, tabs: u32, tab_w: f64, over: f64) {
     let Some(start) = q.pts.first() else { return };
     if job.moves.is_empty() || job.end().dist(*start) > 0.002 {
         job.push(*start, feed, RAPID);
@@ -388,19 +392,26 @@ pub fn follow(job: &mut Job, q: &Path, feed: f64, s: u16, tabs: u32, tab_w: f64)
     } else {
         vec![]
     };
-    let mut at = 0.0;
-    for (a, b) in q.edges() {
-        let l = a.dist(b);
-        let mut marks: Vec<f64> = gaps.iter().flat_map(|g| [g.0, g.1]).filter(|t| *t > at + 1e-6 && *t < at + l - 1e-6).collect();
-        marks.push(at + l);
-        let mut from = at;
-        for t in marks {
-            let mid = (from + t) / 2.0;
-            let off = gaps.iter().any(|g| mid > g.0 && mid < g.1);
-            job.push(a.lerp(b, if l > 0.0 { (t - at) / l } else { 1.0 }), feed, if off { 0 } else { s });
-            from = t;
+    // The whole path, back to its first point, and then the overcut. Holding tabs stay uncut in both.
+    for until in [f64::INFINITY, if q.closed { over.min(total) } else { 0.0 }] {
+        let mut at = 0.0;
+        for (a, b) in q.edges() {
+            if until - at < 0.001 {
+                break;
+            }
+            let l = a.dist(b);
+            let end = (at + l).min(until);
+            let mut marks: Vec<f64> = gaps.iter().flat_map(|g| [g.0, g.1]).filter(|t| *t > at + 1e-6 && *t < end - 1e-6).collect();
+            marks.push(end);
+            let mut from = at;
+            for t in marks {
+                let mid = (from + t) / 2.0;
+                let off = gaps.iter().any(|g| mid > g.0 && mid < g.1);
+                job.push(a.lerp(b, if l > 0.0 { (t - at) / l } else { 1.0 }), feed, if off { 0 } else { s });
+                from = t;
+            }
+            at += l;
         }
-        at += l;
     }
 }
 

@@ -1,0 +1,41 @@
+{
+  "name": "Cherry blossom",
+  "about": "cherry blossom sakura spring pink",
+  "stem": 0.02,
+  "twigs": 2,
+  "bunch": 3,
+  "along": [
+    {
+      "part": "flower",
+      "size": 0.16,
+      "width": 0.78,
+      "spacing": 0.13,
+      "side": "alternate",
+      "angle": 52,
+      "stalk": 0.02,
+      "from": 0.15,
+      "count": 5
+    },
+    {
+      "part": "leaf",
+      "size": 0.1,
+      "width": 0.4,
+      "spacing": 0.17,
+      "side": "alternate",
+      "angle": 44,
+      "bend": -0.3,
+      "from": 0.2
+    }
+  ],
+  "tip": [
+    {
+      "part": "flower",
+      "size": 0.14,
+      "width": 0.78,
+      "spacing": 0.1,
+      "side": "alternate",
+      "angle": 40,
+      "count": 5
+    }
+  ]
+}

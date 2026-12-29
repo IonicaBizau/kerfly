@@ -1,0 +1,40 @@
+{
+  "name": "Bluebell",
+  "about": "bluebell harebell spring woodland",
+  "stem": 0.012,
+  "twigs": 0,
+  "bunch": 5,
+  "along": [
+    {
+      "part": "bell",
+      "size": 0.12,
+      "width": 0.5,
+      "spacing": 0.105,
+      "side": "alternate",
+      "angle": 74,
+      "stalk": 0.03,
+      "from": 0.3
+    },
+    {
+      "part": "leaf",
+      "size": 0.24,
+      "width": 0.14,
+      "spacing": 0.24,
+      "side": "alternate",
+      "angle": 24,
+      "bend": -0.5,
+      "from": 0.05,
+      "to": 0.4
+    }
+  ],
+  "tip": [
+    {
+      "part": "bell",
+      "size": 0.1,
+      "width": 0.5,
+      "spacing": 0.1,
+      "side": "alternate",
+      "angle": 40
+    }
+  ]
+}

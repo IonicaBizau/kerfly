@@ -19,6 +19,8 @@ impl App {
         if !self.selection.is_empty() {
             self.selection_card(ui);
         }
+        self.art_card(ui);
+        self.layers_card(ui);
         self.pieces_card(ui);
         self.material_card(ui);
         let used: Vec<usize> = {
@@ -31,7 +33,10 @@ impl App {
         for i in used {
             self.step_card(ui, i);
         }
-        if self.project.objects.is_empty() {
+        if !self.project.objects.is_empty() || self.project.art.is_some() {
+            self.helpers_card(ui);
+        }
+        if self.project.objects.is_empty() && self.project.art.is_none() {
             card(ui, |ui| {
                 title(ui, "How it works");
                 for (n, t) in ["Add a picture, drawing or text.", "Choose your material above.", "Press Show outline to line things up, then Start."].iter().enumerate() {
@@ -71,6 +76,14 @@ impl App {
             ui.horizontal(|ui| {
                 ui.add(egui::Label::new(RichText::new(heading).strong().size(15.5)).truncate());
             });
+            if self.selected().iter().any(|o| o.locked) {
+                ui.horizontal(|ui| {
+                    ui.label("Locked in its place");
+                    if ui.button("Unlock").clicked() {
+                        self.set_locked(&sel, false);
+                    }
+                });
+            }
 
             // What should happen with it
             let pics = self.project.objects.iter().filter(|o| sel.contains(&o.id)).any(|o| o.is_picture());
@@ -139,32 +152,46 @@ impl App {
             }
             let b = self.selection_box();
             if !b.is_empty() {
-                let (mut w, mut h, mut x, mut y) = (b.w(), b.h(), b.min.x, b.min.y);
-                let stretch = ui.input(|i| i.modifiers.shift);
+                let (zero, measure) = (self.zero(), self.settings.measure);
+                let at = point_of(&b, measure);
+                let (mut w, mut h, mut x, mut y) = (b.w(), b.h(), at.x - zero.x, at.y - zero.y);
+                let stretch = self.settings.keep_ratio == ui.input(|i| i.modifiers.shift);
                 fn dv(v: &mut f64) -> DragValue<'_> {
                     DragValue::new(v).speed(0.2).max_decimals(2)
                 }
                 egui::Grid::new("dims").num_columns(4).spacing([8.0, 6.0]).show(ui, |ui| {
                     ui.label("Width").on_hover_text("Millimetres");
-                    if ui.add(dv(&mut w).range(0.1..=5000.0)).on_hover_text("Hold Shift to stretch instead of keeping proportions").changed() && b.w() > 1e-6 {
+                    if ui.add(dv(&mut w).range(0.1..=5000.0)).changed() && b.w() > 1e-6 {
                         let k = w / b.w();
-                        self.transform_selected(Affine::scale(k, if stretch { 1.0 } else { k }).around(b.min));
+                        self.transform_selected(Affine::scale(k, if stretch { 1.0 } else { k }).around(at));
                     }
                     ui.label("Height");
                     if ui.add(dv(&mut h).range(0.1..=5000.0)).changed() && b.h() > 1e-6 {
                         let k = h / b.h();
-                        self.transform_selected(Affine::scale(if stretch { 1.0 } else { k }, k).around(b.min));
+                        self.transform_selected(Affine::scale(if stretch { 1.0 } else { k }, k).around(at));
                     }
                     ui.end_row();
-                    ui.label("Left").on_hover_text("Millimetres from the left edge of the bed");
+                    ui.label(["Left", "Centre X", "Right"][measure.0.min(2) as usize]).on_hover_text("Millimetres to the right of the origin, usually the left edge of the bed");
                     if ui.add(dv(&mut x)).changed() {
-                        self.transform_selected(Affine::translate(x - b.min.x, 0.0));
+                        self.transform_selected(Affine::translate(x + zero.x - at.x, 0.0));
                     }
-                    ui.label("Front").on_hover_text("Millimetres from the front edge of the bed");
+                    ui.label(["Front", "Centre Y", "Back"][measure.1.min(2) as usize]).on_hover_text("Millimetres behind the origin, usually the front edge of the bed");
                     if ui.add(dv(&mut y)).changed() {
-                        self.transform_selected(Affine::translate(0.0, y - b.min.y));
+                        self.transform_selected(Affine::translate(0.0, y + zero.y - at.y));
                     }
                     ui.end_row();
+                });
+                ui.horizontal(|ui| {
+                    let tip = "Click the corner, edge or centre of the drawing whose place is shown above. It stays where it is when you type another size.";
+                    if let Some(a) = anchor_picker(ui, Some(measure), "Measured point", tip) {
+                        self.settings.measure = a;
+                    }
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        small(ui, "Point that is measured");
+                        ui.checkbox(&mut self.settings.keep_ratio, "Keep aspect ratio")
+                            .on_hover_text("Width and height change together, here and when dragging the handles. Hold Shift to do the opposite for a moment.");
+                    });
                 });
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
@@ -192,11 +219,22 @@ impl App {
                     if sel.len() > 1 && !pics && ui.add(icon_btn(Icon::Merge, "Join into one object")).clicked() {
                         self.join_selected();
                     }
+                    if self.selected().iter().any(|o| !o.locked) && ui.add(icon_btn(Icon::Unlock, "Lock in its place (L)")).clicked() {
+                        self.set_locked(&sel, true);
+                    }
                     if ui.add(icon_btn(Icon::Trash, "Delete")).clicked() {
                         self.delete_selected();
                     }
                 });
             }
+            // A piece with a single text on it can be reworded without looking for the text first.
+            let mut texts = self.project.objects.iter().filter(|o| sel.contains(&o.id) && matches!(o.shape, Shape::Text(..))).map(|o| o.id);
+            let text = texts.next().filter(|_| texts.next().is_none());
+            if let Some(id) = text.or(one) {
+                self.text_controls(ui, id);
+                self.picture_controls(ui, id);
+            }
+            self.arrange_controls(ui);
             egui::CollapsingHeader::new("Copies in a grid").show(ui, |ui| {
                 ui.horizontal(|ui| {
                     name(ui.add(DragValue::new(&mut self.grid.0).range(1..=50).speed(0.05)), "Columns");
@@ -208,13 +246,6 @@ impl App {
                     }
                 });
             });
-            // A piece with a single text on it can be reworded without looking for the text first.
-            let mut texts = self.project.objects.iter().filter(|o| sel.contains(&o.id) && matches!(o.shape, Shape::Text(..))).map(|o| o.id);
-            let text = texts.next().filter(|_| texts.next().is_none());
-            if let Some(id) = text.or(one) {
-                self.text_controls(ui, id);
-                self.picture_controls(ui, id);
-            }
         });
     }
 
@@ -298,24 +329,38 @@ impl App {
             self.fonts = import::font_families();
         }
         ui.horizontal(|ui| {
-            let c = ComboBox::from_id_salt("font").selected_text(s.font.clone()).width(150.0).height(320.0).show_ui(ui, |ui| {
+            let c = ComboBox::from_id_salt("font").selected_text(import::font_label(&s.font)).width(150.0).height(320.0).show_ui(ui, |ui| {
                 for f in &self.fonts {
-                    ui.selectable_value(&mut s.font, f.clone(), f);
+                    ui.selectable_value(&mut s.font, f.clone(), import::font_label(f));
                 }
             });
             name(c.response, "Font");
-            ui.toggle_value(&mut s.bold, RichText::new("B").strong()).on_hover_text("Bold");
-            ui.toggle_value(&mut s.italic, RichText::new("I").italics()).on_hover_text("Italic");
+            name(ui.toggle_value(&mut s.bold, RichText::new("B").strong()).on_hover_text("Bold"), "Bold");
+            name(ui.toggle_value(&mut s.italic, RichText::new("I").italics()).on_hover_text("Italic"), "Italic");
         });
         row(ui, "Letter size", "", |ui| ui.add(DragValue::new(&mut s.size).range(1.0..=500.0).speed(0.2).suffix(" mm")));
+        segmented(ui, &mut s.align, &[(TextAlign::Left, "Left", "Grows to the right"), (TextAlign::Middle, "Middle", "Grows to both sides"), (TextAlign::Right, "Right", "Grows to the left")]);
+        row(ui, "Letter gap", "Extra room between the letters", |ui| {
+            let mut v = s.spacing * 100.0;
+            let r = ui.add(Slider::new(&mut v, -10.0..=80.0).step_by(1.0).suffix(" %"));
+            if r.changed() {
+                s.spacing = v / 100.0;
+            }
+            r
+        });
+        if s.text.lines().count() > 1 {
+            row(ui, "Line gap", "From one line to the next", |ui| ui.add(Slider::new(&mut s.leading, 0.8..=2.4).step_by(0.01).fixed_decimals(2)));
+        }
+        row(ui, "Curve", "Bends the text around a circle: up above 0, down below 0", |ui| ui.add(Slider::new(&mut s.arc, -360.0..=360.0).step_by(5.0).fixed_decimals(0).suffix("°")));
         if s != *spec {
             let subs = Arc::new(import::text(&s));
+            let aligned = s.align;
             if let Some(o) = self.project.get_mut(id) {
                 let was = o.bbox();
                 o.shape = Shape::Text(s, subs);
                 o.refresh();
                 // On a piece the text stays centred.
-                if o.group != 0 && !o.local_box().is_empty() && was.w() > 0.0 {
+                if o.group != 0 && aligned == TextAlign::Left && !o.local_box().is_empty() && was.w() > 0.0 {
                     let d = was.center() - o.bbox().center();
                     o.xf = o.xf.then(Affine::translate(d.x, 0.0));
                 }
@@ -361,7 +406,7 @@ impl App {
     }
 
     /// The current steps with the saved or suggested values for a material filled in.
-    fn suggested(&self, material: &str) -> Vec<Step> {
+    pub(super) fn suggested(&self, material: &str) -> Vec<Step> {
         let mut steps = self.project.steps.clone();
         if let Some(q) = self.settings.presets.iter().find(|q| q.name == material) {
             q.apply(&mut steps);
@@ -431,6 +476,9 @@ impl App {
                     self.project.steps = suggested;
                 }
             }
+            if ui.button("How did it turn out?").on_hover_text("Say what a cut or an engraving looks like and get better settings for this material").clicked() {
+                self.open_quality(self.project.material.clone());
+            }
             ui.horizontal(|ui| {
                 if ui.button("Material test").clicked() {
                     self.tab = Tab::Tests;
@@ -498,6 +546,9 @@ impl App {
                         row(ui, "Cut width", "Width the beam removes. Parts then come out at exactly the drawn size.", |ui| {
                             ui.add(DragValue::new(&mut st.kerf).range(0.0..=1.0).speed(0.005).fixed_decimals(2).suffix(" mm"))
                         });
+                        row(ui, "Overcut", "Closed shapes go on this far past their starting point, so no gap is left there. 0 switches it off.", |ui| {
+                            ui.add(DragValue::new(&mut st.overcut).range(0.0..=50.0).speed(0.05).max_decimals(1).suffix(" mm"))
+                        });
                     }
                     if st.kind == OpKind::Cut {
                         row(ui, "Holding tabs", "Tiny bridges that keep parts from falling or tilting", |ui| {
@@ -535,9 +586,9 @@ impl App {
     }
 
     pub fn move_side(&mut self, ui: &mut Ui) {
-        let (on, state, pos, z, pointer, homing) = {
+        let (on, state, pointer) = {
             let s = self.laser.view();
-            (s.connected(), s.state, s.wpos(), s.z(), s.pointer, s.settings.get(&22).is_some_and(|v| *v != 0.0))
+            (s.connected(), s.state, s.pointer)
         };
         if !on {
             card(ui, |ui| {
@@ -545,6 +596,10 @@ impl App {
                 if ui.add(big_btn(Icon::Dot, "Connect", ACCENT)).clicked() {
                     self.dialog = Dialog::Connect;
                 }
+            });
+            card(ui, |ui| {
+                title(ui, "Origin (X 0, Y 0)");
+                self.origin_picker(ui);
             });
             return;
         }
@@ -565,67 +620,32 @@ impl App {
         }
         let free = matches!(state, State::Idle | State::Jog) && !self.laser.view().busy();
         card(ui, |ui| {
-            let q = self.settings.machine.to_machine(pos);
-            title(ui, &format!("Head at {:.1}, {:.1}", q.x, q.y));
+            title(ui, "Go to a place");
             ui.add_enabled_ui(free, |ui| {
                 ui.horizontal(|ui| {
-                    for s in [0.1, 1.0, 10.0, 50.0] {
-                        ui.selectable_value(&mut self.jog_step, s, format!("{s} mm"));
-                    }
-                });
-                let feed = self.settings.machine.max_feed[0].min(self.settings.machine.max_feed[1]) * 0.6;
-                let step = self.jog_step;
-                let mut go = None;
-                let b = |ui: &mut Ui, i, tip| ui.add(Btn { fill: None, ..icon_btn(i, tip).size(54.0, 44.0) }).clicked();
-                egui::Grid::new("jog").spacing([6.0, 6.0]).show(ui, |ui| {
-                    ui.label("");
-                    if b(ui, Icon::Up, "Back") {
-                        go = Some((0.0, 1.0));
-                    }
-                    ui.end_row();
-                    if b(ui, Icon::Left, "Left") {
-                        go = Some((-1.0, 0.0));
-                    }
-                    if b(ui, Icon::Home, if homing { "Find the home corner" } else { "Go to the front left corner" }) {
-                        if homing {
-                            self.laser.send(Cmd::Home);
-                        } else {
-                            self.go_to(p(0.0, 0.0));
+                    let (w, h) = (self.settings.machine.bed_w, self.settings.machine.bed_h);
+                    let zero = self.zero();
+                    for (v, max, zero, axis, tip) in [(&mut self.target.x, w, zero.x, "X ", "Millimetres to the right of zero"), (&mut self.target.y, h, zero.y, "Y ", "Millimetres behind zero")] {
+                        let mut shown = *v - zero;
+                        if ui.add(DragValue::new(&mut shown).range(-zero..=max - zero).speed(0.5).max_decimals(2).prefix(axis).suffix(" mm")).on_hover_text(tip).changed() {
+                            *v = shown + zero;
                         }
                     }
-                    if b(ui, Icon::Right, "Right") {
-                        go = Some((1.0, 0.0));
+                    if ui.button("Go there").on_hover_text("Moves the head to these coordinates with the laser off").clicked() {
+                        self.move_to(self.target);
                     }
-                    ui.end_row();
-                    ui.label("");
-                    if b(ui, Icon::Down, "Forward") {
-                        go = Some((0.0, -1.0));
-                    }
-                    ui.end_row();
                 });
-                if let Some((x, y)) = go {
-                    let m = &self.settings.machine;
-                    let d = m.to_machine(p(x * step, y * step)) - m.to_machine(p(0.0, 0.0));
-                    self.laser.send(Cmd::Jog { d: [d.x, d.y, 0.0], feed });
-                }
-                if self.settings.machine.has_z {
-                    ui.horizontal(|ui| {
-                        ui.label(format!("Height {z:.2}"));
-                        for (t, k) in [("Up", 1.0), ("Down", -1.0)] {
-                            if ui.button(t).clicked() {
-                                self.laser.send(Cmd::Jog { d: [0.0, 0.0, k * step.min(5.0)], feed: 300.0 });
-                            }
-                        }
-                    });
-                }
-                ui.toggle_value(&mut self.click_to_move, "Click on the bed to move there");
-                if self.click_to_move && self.tab != Tab::Design {
-                    self.tab = Tab::Design;
+            });
+        });
+        card(ui, |ui| {
+            title(ui, "Origin (X 0, Y 0)");
+            self.origin_picker(ui);
+            ui.add_enabled_ui(free, |ui| {
+                let tip = "Coordinates are counted from the place where the head is now: here, on the rulers and for Left and Front of your drawings. Nothing moves.";
+                if ui.add_enabled(state == State::Idle, egui::Button::new("Set X and Y zero here")).on_hover_text(tip).clicked() {
+                    self.count_from_head();
                 }
             });
-            if state == State::Jog && ui.button("Stop moving").clicked() {
-                self.laser.send(Cmd::CancelJog);
-            }
         });
         card(ui, |ui| {
             title(ui, "Dot and zero point");
@@ -653,6 +673,103 @@ impl App {
                 r.request_focus();
             }
         });
+    }
+
+    /// Arrows to move the head. They stay at the bottom right in every view.
+    pub fn move_pad(&mut self, ui: &mut Ui) {
+        let (on, state, pos, z, homing, busy) = {
+            let s = self.laser.view();
+            (s.connected(), s.state, s.wpos(), s.z(), s.settings.get(&22).is_some_and(|v| *v != 0.0), s.busy())
+        };
+        let free = on && matches!(state, State::Idle | State::Jog) && !busy;
+        let mut go = None;
+        ui.horizontal(|ui| {
+            ui.add_enabled_ui(free, |ui| {
+                let b = |ui: &mut Ui, i, tip| ui.add(Btn { fill: None, ..icon_btn(i, tip).size(42.0, 34.0) }).clicked();
+                egui::Grid::new("jog").spacing([4.0, 4.0]).min_col_width(42.0).show(ui, |ui| {
+                    ui.label("");
+                    if b(ui, Icon::Up, "Back") {
+                        go = Some((0.0, 1.0));
+                    }
+                    ui.end_row();
+                    if b(ui, Icon::Left, "Left") {
+                        go = Some((-1.0, 0.0));
+                    }
+                    if b(ui, Icon::Home, if homing { "Find the home corner" } else { "Go to the front left corner" }) {
+                        if homing {
+                            self.laser.send(Cmd::Home);
+                        } else {
+                            self.go_to(p(0.0, 0.0));
+                        }
+                    }
+                    if b(ui, Icon::Right, "Right") {
+                        go = Some((1.0, 0.0));
+                    }
+                    ui.end_row();
+                    ui.label("");
+                    if b(ui, Icon::Down, "Forward") {
+                        go = Some((0.0, -1.0));
+                    }
+                    ui.end_row();
+                });
+            });
+            ui.add_space(4.0);
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing = vec2(4.0, 5.0);
+                if on {
+                    let q = self.settings.machine.to_machine(pos) - self.zero();
+                    // Never "-0.0"
+                    let tenth = |v: f64| (v * 10.0).round() / 10.0 + 0.0;
+                    ui.strong(format!("Head at {:.1}, {:.1}", tenth(q.x), tenth(q.y)));
+                } else {
+                    ui.strong("Move laser");
+                }
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().button_padding.x = 5.0;
+                    for s in [0.1, 1.0, 10.0, 50.0] {
+                        ui.selectable_value(&mut self.jog_step, s, format!("{s}")).on_hover_text(format!("Each arrow moves the head {s} mm"));
+                    }
+                    ui.label("mm");
+                });
+                if !on {
+                    small(ui, "Connect your laser to move it.");
+                } else if state == State::Jog {
+                    if ui.button("Stop moving").clicked() {
+                        self.laser.send(Cmd::CancelJog);
+                    }
+                } else if busy {
+                    small(ui, "Locked while a job runs.");
+                } else if state == State::Alarm {
+                    if ui.link("Locked: see Move laser").clicked() {
+                        if self.tab == Tab::Tests {
+                            self.tab = Tab::Design;
+                        }
+                        self.side = SideTab::Move;
+                    }
+                } else if ui.toggle_value(&mut self.click_to_move, "Click on the bed to move").on_hover_text("The head goes where you click, with the laser off").clicked() && self.click_to_move {
+                    self.tab = Tab::Design;
+                    self.selection.clear();
+                }
+                if on && self.settings.machine.has_z {
+                    ui.add_enabled_ui(free, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(format!("Height {z:.2}"));
+                            for (t, k) in [("Up", 1.0), ("Down", -1.0)] {
+                                if ui.button(t).clicked() {
+                                    self.laser.send(Cmd::Jog { d: [0.0, 0.0, k * self.jog_step.min(5.0)], feed: 300.0 });
+                                }
+                            }
+                        });
+                    });
+                }
+            });
+        });
+        if let Some((x, y)) = go {
+            let m = &self.settings.machine;
+            let step = self.jog_step;
+            let d = m.to_machine(p(x * step, y * step)) - m.to_machine(p(0.0, 0.0));
+            self.laser.send(Cmd::Jog { d: [d.x, d.y, 0.0], feed: m.max_feed[0].min(m.max_feed[1]) * 0.6 });
+        }
     }
 
     pub fn toggle_pointer(&mut self, on: bool) {

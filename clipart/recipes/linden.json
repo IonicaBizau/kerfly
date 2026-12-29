@@ -1,0 +1,30 @@
+{
+  "name": "Linden",
+  "about": "linden lime heart shaped leaves",
+  "stem": 0.014,
+  "twigs": 2,
+  "bunch": 3,
+  "along": [
+    {
+      "part": "heart_leaf",
+      "size": 0.17,
+      "width": 0.8,
+      "spacing": 0.12,
+      "side": "alternate",
+      "angle": 50,
+      "bend": -0.2,
+      "stalk": 0.025,
+      "from": 0.12
+    }
+  ],
+  "tip": [
+    {
+      "part": "heart_leaf",
+      "size": 0.15,
+      "width": 0.8,
+      "spacing": 0.1,
+      "side": "alternate",
+      "angle": 40
+    }
+  ]
+}
