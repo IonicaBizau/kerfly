@@ -7,6 +7,8 @@ A friendly laser cutting and engraving app for Windows 10/11, macOS and Linux.
 Works with lasers that run **GRBL** (GRBL 1.1, grblHAL, FluidNC, ESP32 boards), over USB or Wi-Fi. That covers most
 hobby diode lasers. It does not support Ruida/DSP CO2 machines, galvo/fibre (EZCAD) lasers or Marlin.
 
+Have a CNC router too? [Millfly](https://ionicabizau.github.io/millfly/) is Kerfly's sister app for GRBL routers ([source](https://github.com/IonicaBizau/millfly)).
+
 ![Designing a badge](docs/design.png)
 
 > **Early version.** Burning has only been tested against the built-in simulated laser, not real hardware yet. Try it on
