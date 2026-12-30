@@ -49,6 +49,18 @@ pub struct Settings {
     pub tries: Vec<crate::quality::Try>,
     /// How long finished burns took, newest first.
     pub burns: Vec<crate::timing::Burn>,
+    pub donate: Donate,
+}
+
+/// The question for a donation after a job.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Donate {
+    pub off: bool,
+    /// Finished jobs on a real laser
+    pub jobs: u32,
+    /// Seconds since 1970
+    pub quiet_until: u64,
 }
 
 impl Default for Settings {
@@ -75,6 +87,7 @@ impl Default for Settings {
             ask_quality: true,
             tries: vec![],
             burns: vec![],
+            donate: Donate::default(),
         }
     }
 }

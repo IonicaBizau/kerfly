@@ -1,4 +1,4 @@
-Kerfly 0.3.0: clipart, an engraving designer, tighter nesting, a free choice of origin, and advice for better results. Kerfly is a friendly laser cutting and engraving app for GRBL lasers (GRBL 1.1, grblHAL, FluidNC, ESP32).
+Kerfly 0.3.1: clipart, an engraving designer, tighter nesting, a free choice of origin, and advice for better results. Kerfly is a friendly laser cutting and engraving app for GRBL lasers (GRBL 1.1, grblHAL, FluidNC, ESP32).
 
 **Early version:** burning has mostly been tested against a simulated laser, and nesting and the corner fix only there. Start on scrap, wear goggles, and check that Pause and Stop work on your machine.
 
@@ -11,8 +11,9 @@ Kerfly 0.3.0: clipart, an engraving designer, tighter nesting, a free choice of 
 
 The files are not signed. Windows: *More info → Run anyway*. macOS: *System Settings → Privacy & Security → Open Anyway*.
 
-**New in this version**
+**New in 0.3**
 
+- Asks for a [donation](https://paypal.me/ionicabizau) after a finished job; can be switched off under Settings
 - Clipart: almost 900 line drawings and about 550 shaded pictures, sorted by category
 - 250 board designs for cutting boards and the kitchen
 - Engraving designer with 97 templates, guides, snapping and layers

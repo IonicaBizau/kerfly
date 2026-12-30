@@ -5,6 +5,7 @@ pub mod clips;
 pub use clips::Pick;
 pub mod gallery;
 mod pieces;
+pub mod donate;
 pub mod quality;
 mod side;
 pub mod studio;
@@ -178,6 +179,11 @@ pub struct App {
     burnt: Option<quality::Burnt>,
     /// A finished burn whose quality is asked for
     pub ask: Option<quality::Burnt>,
+    /// A donation is still to be asked for, and since when the question is on the screen.
+    pub thanks_due: bool,
+    pub thanks_since: Option<Instant>,
+    /// What is typed to switch that question off.
+    pledge: String,
     pub review: Option<quality::Review>,
     /// The running burn went from start to end at normal speed on a real machine, so its time can be learned from.
     fair: bool,
@@ -268,6 +274,9 @@ impl App {
             near_art: false,
             burnt: None,
             ask: None,
+            thanks_due: false,
+            thanks_since: None,
+            pledge: String::new(),
             review: None,
             fair: false,
             whole: true,
@@ -932,6 +941,10 @@ impl App {
                         self.toast(GOOD, format!("{label} is finished"));
                     }
                     if label == "Design" {
+                        // The practice laser burns nothing, so there is nothing to give thanks for.
+                        if !self.practising() {
+                            self.job_went_well();
+                        }
                         self.ask_quality();
                     } else if let Burn::Test { pass, .. } = &self.burn {
                         self.tests.finished(*pass);
@@ -1039,6 +1052,7 @@ impl App {
         });
         self.project.hold();
         self.quality_question(&ctx);
+        self.donation_question(&ctx);
         self.dialogs(&ctx);
         self.show_toasts(&ctx);
         self.housekeeping(&ctx);
@@ -1189,6 +1203,7 @@ impl App {
                 if ui.add(icon_btn(Icon::Gear, "Settings")).clicked() {
                     self.dialog = Dialog::Setup;
                 }
+                self.donate_button(ui);
                 let (color, text) = {
                     let s = self.laser.view();
                     match (&s.conn, s.state) {
@@ -1936,6 +1951,7 @@ impl App {
                     self.dialog = Dialog::Licences;
                 }
             });
+            self.donation_settings(ui);
             small(ui, &format!("Kerfly {}", env!("CARGO_PKG_VERSION")));
         });
         if ui.add(Btn { icon: None, ..big_btn(Icon::Gear, "Done", GOOD) }).clicked() {

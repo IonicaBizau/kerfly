@@ -193,6 +193,12 @@ Settings, `crash.log` and the recovery file are in `%APPDATA%\Kerfly`, `~/Librar
 
 `.github/workflows/build.yml` builds the program for all three systems on every push.
 
+## Donations
+
+Kerfly is free. After a finished job it asks for a donation, and there is a **Donate** button at the top. It never asks while the
+laser is busy. Once you open the donation page it stays quiet for 30 days. To switch it off for good, open *Settings → Support
+Kerfly → Stop asking* and type the sentence shown there.
+
 ## Safety
 
 Software cannot make a laser safe. Wear goggles for your laser's wavelength, ventilate, never leave a burning laser

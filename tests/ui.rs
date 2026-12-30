@@ -1730,3 +1730,68 @@ fn everything_can_be_reached_in_the_smallest_window() {
     shot(&mut h, "w-licences");
     assert!(h.state().dialog == Dialog::Licences && screen.contains_rect(h.get_by_label("Close").rect()));
 }
+
+#[test]
+fn a_donation_is_asked_for_after_a_job_and_can_be_switched_off() {
+    use kerfly::ui::donate::{PLEDGE, WAIT};
+    let mut h = harness("donate");
+    h.state_mut().add_shape(Path::rect(0.0, 0.0, 30.0, 20.0), "Box");
+    settle(&mut h, "planned", |a| !a.planning && !a.job.is_empty());
+    // The practice laser counts for nothing.
+    practice(&mut h, 300.0);
+    let job = h.state().job.clone();
+    h.state_mut().launch(job, p(0.0, 0.0), 0, "Design".into());
+    settle(&mut h, "burnt", |a| a.laser.view().progress.as_ref().is_some_and(|q| q.phase == Phase::Done) && a.ask.is_some());
+    assert!(!h.state().thanks_due && h.state().settings.donate.jobs == 0);
+
+    // While the question about the quality is open, or the laser is busy, nothing else comes up.
+    h.state_mut().settings.donate.jobs = 7;
+    h.state_mut().thanks_due = true;
+    h.run_steps(3);
+    assert!(h.state().ask.is_some() && h.query_by_label("Any amount").is_none());
+    h.get_by_label("Skip").click();
+    h.run_steps(8);
+    h.get_by_label("7 jobs finished with Kerfly");
+    shot(&mut h, "o-donate");
+    // It cannot be waved away at once.
+    assert!(h.query_by_label("Not now").is_none());
+    h.state_mut().thanks_since = Instant::now().checked_sub(WAIT);
+    h.run_steps(3);
+    h.get_by_label("Not now").click();
+    h.run_steps(3);
+    assert!(!h.state().thanks_due && h.query_by_label("Any amount").is_none());
+
+    // Donating keeps it quiet for a while.
+    h.state_mut().thanks_due = true;
+    h.run_steps(3);
+    h.get_by_label("Any amount").click();
+    h.run_steps(3);
+    assert!(!h.state().thanks_due && h.state().settings.donate.quiet_until > 0);
+
+    // Off only with the whole sentence.
+    h.state_mut().dialog = Dialog::Setup;
+    h.run_steps(5);
+    h.get_by_label("Stop asking").scroll_to_me();
+    h.run_steps(8);
+    h.get_by_label("Stop asking").click();
+    h.run_steps(20);
+    h.get_by_label("Sentence to switch it off").scroll_to_me();
+    h.run_steps(8);
+    h.get_by_label("Sentence to switch it off").click();
+    h.run_steps(2);
+    h.event(egui::Event::Text("I use Kerfly".into()));
+    h.run_steps(2);
+    h.get_by_label("Switch off").scroll_to_me();
+    h.run_steps(8);
+    h.get_by_label("Switch off").click();
+    h.run_steps(2);
+    assert!(!h.state().settings.donate.off);
+    h.get_by_label("Sentence to switch it off").click();
+    h.run_steps(2);
+    h.event(egui::Event::Text(PLEDGE.trim_start_matches("I use Kerfly").into()));
+    h.run_steps(2);
+    shot(&mut h, "o-donate-off");
+    h.get_by_label("Switch off").click();
+    h.run_steps(2);
+    assert!(h.state().settings.donate.off);
+}
