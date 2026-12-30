@@ -2,6 +2,8 @@
 
 A friendly laser cutting and engraving app for Windows 10/11, macOS and Linux.
 
+**Kerfly is free. If it is useful to you, please [donate with PayPal](https://paypal.me/ionicabizau).**
+
 Works with lasers that run **GRBL** (GRBL 1.1, grblHAL, FluidNC, ESP32 boards), over USB or Wi-Fi. That covers most
 hobby diode lasers. It does not support Ruida/DSP CO2 machines, galvo/fibre (EZCAD) lasers or Marlin.
 

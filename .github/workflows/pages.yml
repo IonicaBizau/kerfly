@@ -1,0 +1,21 @@
+# Copies docs/ to the gh-pages branch, which GitHub shows as the web page.
+name: Web page
+on:
+  push:
+    branches: [main]
+    paths: ['docs/**', '.github/workflows/pages.yml']
+  workflow_dispatch:
+
+permissions: { contents: write }
+concurrency: pages
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          git config user.name github-actions
+          git config user.email github-actions@users.noreply.github.com
+          new=$(git commit-tree "HEAD:docs" -m "Web page from ${GITHUB_SHA::7}")
+          git push --force origin "$new:refs/heads/gh-pages"

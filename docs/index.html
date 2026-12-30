@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Kerfly: free laser cutting and engraving app</title>
+<meta name="description" content="Kerfly is a free, friendly laser cutting and engraving app for GRBL lasers, on Windows, macOS and Linux.">
+<meta property="og:title" content="Kerfly: free laser cutting and engraving app">
+<meta property="og:description" content="Design, nest, cut and engrave with your GRBL laser. Free for Windows, macOS and Linux.">
+<meta property="og:type" content="website">
+<style>
+@font-face{font-family:Stencil;src:url(fonts/saira-stencil-one-400-normal.ttf);font-display:swap}
+@font-face{font-family:Nunito;src:url(fonts/nunito-400-normal.ttf);font-display:swap}
+@font-face{font-family:Nunito;font-weight:700;src:url(fonts/nunito-700-normal.ttf);font-display:swap}
+:root{color-scheme:light;--wood:#e9c48c;--pale:#f8e8cc;--char:#2b1a10;--fire:#d63a0a;--heart:#c8285c}
+*{box-sizing:border-box;min-width:0}
+html{scroll-behavior:smooth;scroll-padding-top:16px}
+body{margin:0;background:#fff;color:var(--char);font:17px/1.55 Nunito,system-ui,sans-serif;padding-bottom:92px;overflow-x:clip}
+h1,h2{font-family:Stencil,Impact,sans-serif;font-weight:400;line-height:1.05;margin:0 0 .4em;text-wrap:balance}
+h1{font-size:clamp(34px,5vw,54px)}h2{font-size:clamp(28px,3.6vw,42px)}h3{margin:0 0 4px;font-size:20px;line-height:1.25}
+p{margin:0 0 1em;max-width:62ch}img{display:block;max-width:100%;height:auto}
+a{color:var(--fire)}:focus-visible{outline:3px solid var(--fire);outline-offset:3px}
+.band{padding-block:clamp(40px,6vw,84px);padding-inline:max(5vw,16px)}.in{max-width:1200px;margin:auto}
+.hero{background:var(--wood);padding-top:20px;padding-bottom:0}
+nav{display:flex;flex-wrap:wrap;gap:6px 22px;align-items:center;margin-bottom:clamp(24px,4vw,52px)}
+nav a{color:var(--char);font-weight:700;text-decoration:none;padding:8px 0}nav .mark{font:28px Stencil,Impact,sans-serif;margin-right:auto}
+.lead{font-size:20px}
+.btn{display:inline-flex;align-items:center;justify-content:center;min-height:50px;padding:10px 22px;border-radius:8px;background:var(--char);color:#fff;font-weight:700;text-decoration:none;border:0;font-size:17px;font-family:inherit;cursor:pointer}
+.btn:hover{background:#4a2f1f}.give{background:var(--heart)}.give:hover{background:#a51c49}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.board{display:block;width:100%;height:auto;margin-top:clamp(24px,4vw,48px)}
+.two{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:clamp(24px,4vw,60px);align-items:center;margin-top:clamp(40px,6vw,80px)}
+.two:nth-of-type(odd){grid-template-columns:minmax(0,7fr) minmax(0,5fr)}.two:nth-of-type(odd) div{order:2}
+.two img{border-radius:10px;border:1px solid #d9c3a0}
+.list{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,270px),1fr));gap:26px 40px;margin-top:28px}.list p{margin:0}
+.pale{background:var(--pale)}.dark{background:var(--char);color:#fbeedb}.dark a:not(.btn){color:#ffb48f}
+.love{background:var(--heart);color:#fff}.love .btn{background:#fff;color:var(--heart);min-height:64px;font-size:22px;min-width:104px}.love .btn:hover{background:#ffe3ec}
+.love a:not(.btn){color:#fff}
+.files{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr));gap:12px;margin:24px 0}
+.files .btn{background:#5a3a26;flex-direction:column;align-items:flex-start;line-height:1.3;padding:16px 20px}.files small{font-weight:400;font-size:14px}.files .btn:hover{background:#744c33}.files .mine{background:var(--fire)}
+.bar{position:fixed;inset:auto 0 0;background:var(--heart);color:#fff;padding:12px max(5vw,16px);z-index:5;box-shadow:0 -4px 18px #0004}
+.bar .in{display:flex;flex-wrap:wrap;gap:8px 18px;align-items:center;justify-content:space-between}.bar b{flex:1 1 240px}
+.bar .btn{background:#fff;color:var(--heart);min-height:44px;padding:6px 16px}.bar .btn:hover{background:#ffe3ec}
+dialog{border:0;border-radius:14px;padding:28px;max-width:min(480px,calc(100vw - 32px));color:var(--char);font:inherit}dialog::backdrop{background:#2b1a10cc}
+dialog h2{font-size:30px}.plain{background:none;border:0;font:inherit;text-decoration:underline;color:inherit;min-height:44px;cursor:pointer;margin-top:10px;padding:0}
+@media(max-width:760px){.two,.two:nth-of-type(odd){grid-template-columns:minmax(0,1fr)}.two:nth-of-type(odd) div{order:0}.bar b{flex-basis:100%;font-size:15px}.bar .btn{flex:1;padding:6px 8px}body{padding-bottom:130px}}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+</style>
+</head>
+<body>
+<header class="band hero"><div class="in">
+<nav><a class="mark" href="#">Kerfly</a><a href="#what">Features</a><a href="#download">Download</a><a href="https://github.com/IonicaBizau/kerfly">Source code</a><a href="#donate">Donate</a></nav>
+<h1>Cut and engrave without fighting your laser</h1>
+<p class="lead">Kerfly is a free app for GRBL lasers. Drop in a drawing, pick your material and press Start.</p>
+<div class="row"><a class="btn" href="#download">Download Kerfly</a><a class="btn give" href="https://paypal.me/ionicabizau">Donate with PayPal</a></div>
+<svg class="board" viewBox="0 0 1200 400" role="img" aria-label="A laser cutting the word Kerfly out of a plywood board">
+<defs><linearGradient id="g" x1="0" x2="0" y1="0" y2="1"><stop stop-color="#f7dcae"/><stop offset="1" stop-color="#e2b679"/></linearGradient>
+<linearGradient id="m" x1="0" x2="1"><stop stop-color="#3b3f46"/><stop offset=".45" stop-color="#7c838e"/><stop offset="1" stop-color="#24272c"/></linearGradient>
+<radialGradient id="r"><stop stop-color="#fff"/><stop offset=".25" stop-color="#ffb347"/><stop offset="1" stop-color="#ff5a1f" stop-opacity="0"/></radialGradient>
+<clipPath id="c"><path d="M40 120H1160V400H40Z"/></clipPath></defs>
+<path d="M54 134H1174V400H54Z" fill="#a9783f"/><path d="M40 120H1160V400H40Z" fill="url(#g)"/>
+<g clip-path="url(#c)" fill="none" stroke="#c9965a" stroke-width="2.5" opacity=".6"><path d="M0 160C240 130 420 190 640 160S1000 140 1200 170M0 200C260 170 400 240 660 200S1020 180 1200 210M0 340C200 370 480 310 700 345S1050 370 1200 335M0 375C220 400 460 350 720 380S1040 400 1200 370M900 280c40-34 130-34 170 0-40 34-130 34-170 0ZM930 280c30-18 80-18 110 0-30 18-80 18-110 0Z"/></g>
+<g font-family="Stencil,Impact,sans-serif" font-size="230" text-anchor="middle"><text x="543" y="343" fill="#fff1d6">KERFLY</text><text x="540" y="340" fill="#2b1a10" stroke="#8a4a1c" stroke-width="5" paint-order="stroke">KERFLY</text></g>
+<path d="M1000 0H1100V96L1072 128H1028L1000 96Z" fill="url(#m)"/><path d="M1000 40H1100V52H1000Z" fill="#d63a0a"/><path d="M1034 128H1066L1056 152H1044Z" fill="#b98b3e"/>
+<path d="M1047 152H1053L1051 330H1049Z" fill="#ff5a1f"/><circle cx="1050" cy="330" r="46" fill="url(#r)"/><path d="M905 330H1050" stroke="#5b2c10" stroke-width="5"/>
+<path d="M1050 330l34-30M1050 330l44-4M1050 330l-30-34M1050 330l20-44" stroke="#ffd27a" stroke-width="3" stroke-linecap="round"/>
+</svg>
+</div></header>
+
+<main>
+<section class="band" id="what"><div class="in">
+<h2>From an idea to a finished piece</h2>
+<p>Works with GRBL 1.1, grblHAL, FluidNC and ESP32 boards, over USB or Wi-Fi. That covers most hobby diode lasers.</p>
+<div class="two"><div><h3>Design it in the app</h3><p>An engraving designer with 97 templates, 18 built-in lettering fonts, guides and snapping. Or import SVG, DXF and pictures: line colours decide what is cut and what is only marked.</p></div><img src="designer.png" width="1280" height="800" alt="The engraving designer with a coffee label"></div>
+<div class="two"><div><h3>Start from a library</h3><p>Almost 900 line drawings, about 550 shaded pictures, 2,163 icons and logos, and 250 layouts for cutting boards. Search, pick a size, add.</p></div><img src="clipart.png" width="1280" height="800" loading="lazy" alt="The clipart window with categories"></div>
+<div class="two"><div><h3>Waste less material</h3><p>Pieces are fitted together by their real shape. Small ones go into the holes of large ones, and are cut first.</p></div><img src="nesting.png" width="1280" height="800" loading="lazy" alt="Two triangles fitted together and two squares inside a ring"></div>
+<div class="two"><div><h3>See where your bed is out of focus</h3><p>Burn small marks across the bed and get a map of the blurry spots, with how much to raise or lower each one. The picture shows sample data.</p></div><img src="focus-map.png" width="1264" height="784" loading="lazy" alt="A coloured map of the focus across the laser bed"></div>
+</div></section>
+
+<section class="band pale"><div class="in"><h2>Better with every burn</h2>
+<div class="list">
+<div><h3>Advice for each material</h3><p>Say how a job turned out, and Kerfly suggests better speed and power.</p></div>
+<div><h3>Honest time estimates</h3><p>They learn from how long your own laser really takes.</p></div>
+<div><h3>Pause, stop, continue</h3><p>Interrupted burns can go on from where they stopped, if nothing has moved.</p></div>
+<div><h3>Guided machine check</h3><p>Tries out ten functions of your laser with you, and helps when one is wrong.</p></div>
+<div><h3>Your own origin</h3><p>Count from a corner, an edge, the centre of the bed or the laser head.</p></div>
+<div><h3>A practice laser</h3><p>Try everything before you connect a real one.</p></div>
+</div></div></section>
+
+<section class="band love" id="donate"><div class="in"><h2>Kerfly costs nothing. Making it does not.</h2>
+<p class="lead">No price, no account, no ads. If Kerfly saves you a sheet of plywood or an evening of trouble, pay some of it back. That is what keeps it getting better.</p>
+<div class="row"><a class="btn" href="https://paypal.me/ionicabizau/5USD">$5</a><a class="btn" href="https://paypal.me/ionicabizau/10USD">$10</a><a class="btn" href="https://paypal.me/ionicabizau/25USD">$25</a><a class="btn" href="https://paypal.me/ionicabizau">Any amount</a></div>
+<p style="margin:16px 0 0">Through PayPal, at <a href="https://paypal.me/ionicabizau">paypal.me/ionicabizau</a>.</p></div></section>
+
+<section class="band dark" id="download"><div class="in"><h2>Download <span id="ver"></span></h2>
+<div class="files">
+<a class="btn" data-os="win" data-file="Kerfly-Windows.exe" href="https://github.com/IonicaBizau/kerfly/releases/download/v0.3.0/Kerfly-Windows.exe">Windows<small>10 and 11, nothing to install</small></a>
+<a class="btn" data-os="mac" data-file="Kerfly-macOS-AppleSilicon.zip" href="https://github.com/IonicaBizau/kerfly/releases/download/v0.3.0/Kerfly-macOS-AppleSilicon.zip">Mac, Apple silicon<small>macOS 11 or newer</small></a>
+<a class="btn" data-file="Kerfly-macOS-Intel.zip" href="https://github.com/IonicaBizau/kerfly/releases/download/v0.3.0/Kerfly-macOS-Intel.zip">Mac, Intel<small>macOS 11 or newer</small></a>
+<a class="btn" data-os="linux" data-file="Kerfly-Linux.tar.gz" href="https://github.com/IonicaBizau/kerfly/releases/download/v0.3.0/Kerfly-Linux.tar.gz">Linux<small>x86-64</small></a>
+</div>
+<p><b>The files are not signed.</b> On Windows choose <i>More info</i>, then <i>Run anyway</i>. On a Mac allow it under <i>System Settings, Privacy &amp; Security, Open Anyway</i>.</p>
+<p><b>Early version.</b> Burning has mostly been tested on a simulated laser. Start on scrap, wear goggles for your laser's wavelength, ventilate, and never leave a burning laser alone. Never laser PVC or vinyl.</p>
+<p>It does not support Ruida or DSP CO2 machines, galvo or fibre (EZCAD) lasers, or Marlin.</p>
+<p><a href="https://github.com/IonicaBizau/kerfly/releases">All versions</a> · <a href="https://github.com/IonicaBizau/kerfly#readme">Guide</a> · <a href="https://github.com/IonicaBizau/kerfly/issues">Report a problem</a> · Open source under the <a href="https://github.com/IonicaBizau/kerfly/blob/main/LICENSE">MIT licence</a></p>
+</div></section>
+</main>
+
+<aside class="bar" aria-label="Donate"><div class="in"><b>Kerfly is free. Help keep it that way.</b><a class="btn" href="https://paypal.me/ionicabizau/5USD">$5</a><a class="btn" href="https://paypal.me/ionicabizau/10USD">$10</a><a class="btn" href="https://paypal.me/ionicabizau/25USD">$25</a><a class="btn" href="https://paypal.me/ionicabizau">Donate</a></div></aside>
+
+<dialog id="ask" aria-labelledby="askh"><h2 id="askh">Your download is starting</h2>
+<p>Kerfly is free. What would another laser program have cost you? Pay a part of that, and it keeps getting better.</p>
+<div class="row"><a class="btn give" href="https://paypal.me/ionicabizau/5USD">$5</a><a class="btn give" href="https://paypal.me/ionicabizau/10USD">$10</a><a class="btn give" href="https://paypal.me/ionicabizau/25USD">$25</a><a class="btn give" href="https://paypal.me/ionicabizau">Any amount</a></div>
+<button class="plain" id="no" type="button">Continue without donating</button></dialog>
+<script>
+{
+const ask=document.getElementById('ask'),files=[...document.querySelectorAll('[data-file]')];
+for(const a of document.querySelectorAll('a[href*="paypal.me"]')){a.target='_blank';a.rel='noopener'}
+const ua=navigator.userAgent,os=/Android|iPhone|iPad/.test(ua)?'':/Windows/.test(ua)?'win':/Mac/.test(ua)?'mac':/Linux/.test(ua)?'linux':'';
+for(const a of files){if(os&&a.dataset.os===os)a.classList.add('mine');a.addEventListener('click',()=>setTimeout(()=>ask.showModal(),600))}
+document.getElementById('no').addEventListener('click',()=>ask.close());
+// The links above work as they are; this only moves them to the newest version.
+fetch('https://api.github.com/repos/IonicaBizau/kerfly/releases?per_page=1').then(r=>r.json()).then(([v])=>{
+  document.getElementById('ver').textContent=v.tag_name.replace(/^v/,'');
+  for(const a of files){const f=v.assets.find(x=>x.name===a.dataset.file);if(f)a.href=f.browser_download_url}
+}).catch(()=>{});
+}
+</script>
+</body>
+</html>
