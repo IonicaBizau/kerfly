@@ -49,6 +49,8 @@ Try it with [the piggy bank](piggy-bank-sheet-1-of-1-laser.svg) for 3 mm plywood
 
 Press **Designs** to start from one of 19 samples: keyrings, signs, coasters, gift tags, ornaments, a jigsaw puzzle, a box
 with finger joints, a mandala and more. Names, sizes and the thickness of your material can be changed first.
+Most of them have room for a name, also the ruler, bookmark, puzzle and bauble. For coasters and gift tags, type several names
+with commas between them: each piece gets its own.
 
 **Boards** has 250 more for cutting boards and the kitchen: ten layouts, such as a name below a picture, a stamp, a frame or
 a recipe with lines to write on, each with 25 pictures. Type your own words, choose the width, or search for "coffee".
@@ -113,10 +115,15 @@ The arrows at the bottom right move the head from every view, in steps of 0.1 to
 To type a place instead, use X and Y under **Move laser**.
 
 Under **Move laser** you also choose the **origin**, the place that is X 0, Y 0: click a corner, an edge or the centre of the
-bed in the small picture, or press **Set X and Y zero here** to use the place of the head. The rulers and all coordinates then
-count from there. Nothing moves, and jobs still burn where they are drawn. The same small picture below the size of a drawing
-chooses which point of it is measured, for example its centre. To burn a drawing at that spot,
-set its *Left* and *Front* to 0, or choose *Burn position: At the laser*.
+bed in the small picture. The rulers and all coordinates then count from there, and nothing moves. The same small picture below
+the size of a drawing chooses which point of it is measured, for example its centre.
+
+### Burn at the laser head
+
+Move the head to where your design should start on the material, then press **Origin at the laser** next to Start. That place
+becomes X 0, Y 0, and the design moves there on the screen. Jobs always burn where they are drawn, so you see the exact place.
+The small picture next to the button chooses which point of the design sits there: a corner, an edge or the middle. What you add
+to an empty project goes to the origin, too. Press **Show outline** to check before you burn.
 
 ### Settings are remembered
 

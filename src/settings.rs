@@ -8,7 +8,7 @@ use std::path::PathBuf;
 pub enum Placement {
     /// Burn exactly where things are drawn on the bed.
     Bed,
-    /// Burn relative to wherever the head is right now.
+    /// Only in settings of older versions: burn wherever the head is, and not where it is drawn.
     Head,
 }
 
@@ -39,8 +39,10 @@ pub struct Settings {
     pub origin: Option<(u8, u8)>,
     /// The point of a drawing that its X and Y tell, and that stays in place when its size is typed. 3 x 3 as above.
     pub measure: (u8, u8),
-    /// The point of the job that sits under the head with "At the laser".
+    /// The point of the design that is put on the origin. 3 x 3 as above.
     pub anchor: (u8, u8),
+    /// The origin was set with the laser head: new designs are put there, too.
+    pub at_head: bool,
     /// Edges, middles, guides and equal gaps attract what is moved.
     pub snap: bool,
     /// Ask how it turned out after each job.
@@ -83,6 +85,7 @@ impl Default for Settings {
             origin: None,
             measure: (0, 0),
             anchor: (0, 0),
+            at_head: false,
             snap: true,
             ask_quality: true,
             tries: vec![],

@@ -641,9 +641,9 @@ impl App {
             title(ui, "Origin (X 0, Y 0)");
             self.origin_picker(ui);
             ui.add_enabled_ui(free, |ui| {
-                let tip = "Coordinates are counted from the place where the head is now: here, on the rulers and for Left and Front of your drawings. Nothing moves.";
-                if ui.add_enabled(state == State::Idle, egui::Button::new("Set X and Y zero here")).on_hover_text(tip).clicked() {
-                    self.count_from_head();
+                let tip = "The place where the head is now becomes X 0, Y 0, and your design goes there. The laser does not move.";
+                if ui.add_enabled(state == State::Idle, egui::Button::new("Set the origin at the laser head")).on_hover_text(tip).clicked() {
+                    self.origin_at_head();
                 }
             });
         });

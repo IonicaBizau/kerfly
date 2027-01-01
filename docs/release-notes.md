@@ -20,7 +20,10 @@ The files are not signed. Windows: *More info → Run anyway*. macOS: *System Se
 - Icons and logos of Font Awesome Free
 - Arrange to save material now fits pieces together by their real shape, small ones into the holes of large ones
 - Move the laser with a click on the bed, or by typing coordinates; the arrows are always on screen
-- Choose the origin: a corner, an edge, the centre of the bed, or the place of the head
+- Choose the origin: a corner, an edge or the centre of the bed
+- **Origin at the laser**: the design goes to where the head is, and jobs always burn where they are drawn. This replaces *Burn position*
+- The ruler counts from left to right with the numbers at the top, and its length can be chosen
+- Put a name on the ruler, bookmark, coasters, puzzle, bauble and other ready-made designs; several names with commas give every tag or coaster its own
 - Asks how a job turned out, and suggests better settings for that material
 - Time estimates learn from your finished burns
 - Resizing keeps the proportions, if you like

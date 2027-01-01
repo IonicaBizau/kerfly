@@ -285,11 +285,12 @@ impl App {
                 }
             }
         }
-        if zero != p(0.0, 0.0) {
+        if zero != p(0.0, 0.0) || self.settings.at_head {
             let (c, line) = (map.to(zero), Stroke::new(1.0, GOOD));
             pt.line_segment([pos2(c.x, bed.top()), pos2(c.x, bed.bottom())], line);
             pt.line_segment([pos2(bed.left(), c.y), pos2(bed.right(), c.y)], line);
             pt.circle_filled(c, 3.5, GOOD);
+            pt.text(c + vec2(-6.0, 5.0), Align2::RIGHT_TOP, "Origin", FontId::proportional(12.0), GOOD);
         }
         pt.text(pos2(bed.center().x, bed.bottom() + 20.0), Align2::CENTER_TOP, "Front of the machine (mm)", text, ink);
         (map, resp, pt)
@@ -380,7 +381,6 @@ impl App {
         let tab = self.draw_art(&map, &pt);
         self.draw_objects(&map, &pt, false);
         self.draw_guides(&map, &pt);
-        self.ghost(&map, &pt);
         let sb = self.selection_box();
         let zoom = self.view.zoom as f64;
         let handles: Vec<(f64, f64, Pos2)> = if sb.is_empty() || (sb.w() < 1e-9 && sb.h() < 1e-9) {
@@ -559,20 +559,6 @@ impl App {
             label(at + vec2(18.0, 18.0), Align2::LEFT_TOP, format!("X {:.1}   Y {:.1}", q.x, q.y));
         } else {
             ui.ctx().set_cursor_icon(CursorIcon::NotAllowed);
-        }
-    }
-
-    /// With "from the laser head" placement, show where the job will really land.
-    pub fn ghost(&self, map: &Map, pt: &Painter) {
-        if self.settings.placement != Placement::Head || self.job.is_empty() || !self.laser.view().connected() {
-            return;
-        }
-        let d = self.shift();
-        let pts: Vec<Pos2> = self.job.hull.iter().map(|q| map.to(*q + d)).collect();
-        if pts.len() > 1 {
-            pt.extend(egui::Shape::dashed_line(&pts.iter().copied().chain([pts[0]]).collect::<Vec<_>>(), Stroke::new(1.8, GOOD), 7.0, 5.0));
-            let top = pts.iter().fold(pts[0], |a, b| if b.y < a.y { *b } else { a });
-            pt.text(top - vec2(0.0, 5.0), Align2::CENTER_BOTTOM, "Will burn here", FontId::proportional(12.0), GOOD);
         }
     }
 

@@ -121,7 +121,7 @@ pub struct App {
     plan_id: u64,
     pub planning: bool,
     pub job: Arc<Job>,
-    planned_for: Option<(Machine, bool)>,
+    planned_for: Option<Machine>,
     render_id: u64,
     preview: Option<(egui::TextureHandle, BBox)>,
     preview_at: f64,
@@ -195,7 +195,9 @@ pub struct App {
 
 impl App {
     pub fn new(ctx: &egui::Context) -> App {
-        let settings = Settings::load();
+        let mut settings = Settings::load();
+        // Older versions could burn somewhere else than drawn. Say that this is over, or the next job surprises.
+        let was_at_head = std::mem::replace(&mut settings.placement, Placement::Bed) == Placement::Head;
         let (c1, c2) = (ctx.clone(), ctx.clone());
         // Fonts take a moment to scan on slow disks: do it now, in the background.
         std::thread::spawn(|| import::font_families().len());
@@ -209,7 +211,7 @@ impl App {
         } else {
             Dialog::None
         };
-        App {
+        let mut app = App {
             saved_settings: settings.clone(),
             tests: tests_tab::Tests::new(&settings.machine),
             settings,
@@ -281,7 +283,12 @@ impl App {
             fair: false,
             whole: true,
             print: Default::default(),
+        };
+        if was_at_head {
+            app.saved_settings.placement = Placement::Head; // so that it is saved and said only once
+            app.toast(WARN, "New: jobs always burn where they are drawn. To burn at the laser head, press Origin at the laser next to Start.");
         }
+        app
     }
 
     pub fn toast(&mut self, color: Color32, text: impl Into<String>) {
@@ -346,7 +353,8 @@ impl App {
         if room < 0.9999 {
             k = room;
         }
-        let c = at.unwrap_or(p(m.bed_w / 2.0, m.bed_h / 2.0));
+        let c = at.unwrap_or(self.new_spot());
+        let fresh = at.is_none() && self.project.objects.is_empty();
         self.selection.clear();
         let (sheet, mut groups) = (self.sheets().0, HashMap::new());
         for (kind, mut o) in got.objects {
@@ -356,6 +364,9 @@ impl App {
             o.xf = o.xf.then(Affine::scale(k, k)).then(Affine::translate(c.x - b.center().x * k, c.y - b.center().y * k));
             let id = self.project.add(o);
             self.selection.push(id);
+        }
+        if fresh && self.settings.at_head {
+            self.to_origin();
         }
         if k < 1.0 {
             self.toast(WARN, format!("The drawing is larger than the bed, so it was shrunk to {:.0} %. Parts that must fit together will be too small.", k * 100.0));
@@ -488,25 +499,34 @@ impl App {
     pub fn add_text(&mut self) {
         let spec = TextSpec { text: "Your text".into(), font: import::default_font(), align: TextAlign::Middle, ..Default::default() };
         let subs = Arc::new(import::text(&spec));
-        let mut o = Object::new("Text", self.project.step_for(OpKind::Engrave), Affine::IDENTITY, Shape::Text(spec, subs));
-        self.center_new(&mut o);
-        self.selection = vec![self.project.add(o)];
+        let o = Object::new("Text", self.project.step_for(OpKind::Engrave), Affine::IDENTITY, Shape::Text(spec, subs));
+        self.add_new(o);
     }
 
     pub fn add_shape(&mut self, path: Path, name: &str) {
         let s = Sub { paths: vec![path], ..Default::default() };
-        let mut o = Object::new(name, self.project.step_for(OpKind::Cut), Affine::IDENTITY, Shape::Vector(Arc::new(vec![s])));
-        self.center_new(&mut o);
-        self.selection = vec![self.project.add(o)];
+        let o = Object::new(name, self.project.step_for(OpKind::Cut), Affine::IDENTITY, Shape::Vector(Arc::new(vec![s])));
+        self.add_new(o);
     }
 
-    fn center_new(&self, o: &mut Object) {
+    fn add_new(&mut self, mut o: Object) {
         o.sheet = self.sheets().0;
-        let c = o.bbox().center();
-        let m = &self.settings.machine;
+        let (c, mid) = (o.bbox().center(), self.new_spot());
+        let fresh = self.project.objects.is_empty();
         // Step aside when something already sits in the middle.
-        let n = self.project.objects.iter().filter(|q| q.bbox().center().dist(p(m.bed_w / 2.0, m.bed_h / 2.0)) < 30.0).count() as f64;
-        o.xf = o.xf.then(Affine::translate(m.bed_w / 2.0 - c.x + n * 8.0, m.bed_h / 2.0 - c.y - n * 8.0));
+        let n = self.project.objects.iter().filter(|q| q.bbox().center().dist(mid) < 30.0).count() as f64;
+        o.xf = o.xf.then(Affine::translate(mid.x - c.x + n * 8.0, mid.y - c.y - n * 8.0));
+        self.selection = vec![self.project.add(o)];
+        if fresh && self.settings.at_head {
+            self.to_origin();
+        }
+    }
+
+    /// Where new things go: the middle of the bed, or of the design when that was put at the laser head.
+    pub(super) fn new_spot(&self) -> P {
+        let m = &self.settings.machine;
+        let b = self.project.objects.iter().filter(|o| o.visible).fold(BBox::EMPTY, |b, o| b.union(&o.tight_bbox()));
+        if self.settings.at_head && !b.is_empty() { b.center() } else { p(m.bed_w / 2.0, m.bed_h / 2.0) }
     }
 
     pub fn delete_selected(&mut self) {
@@ -684,9 +704,65 @@ impl App {
         }
         if x.is_finite() && y.is_finite() { p(x.clamp(0.0, m.bed_w), y.clamp(0.0, m.bed_h)) } else { p(0.0, 0.0) }
     }
-    /// From now on the head is at X 0, Y 0. The machine keeps its own zero in the corner, or it would no longer know the bed.
-    fn count_from_head(&mut self) {
-        let (q, m) = (self.head(), &self.settings.machine);
+    /// What is burnt on one sheet; on a hidden sheet, what would be.
+    fn drawn(&self, sheet: u32) -> BBox {
+        let all: Vec<&Object> = self.project.objects.iter().filter(|o| o.sheet == sheet && self.project.step(o.step).is_some_and(|s| s.enabled)).collect();
+        let shown = all.iter().any(|o| o.visible);
+        all.iter().filter(|o| o.visible || !shown).fold(BBox::EMPTY, |b, o| b.union(&o.tight_bbox()))
+    }
+
+    /// Put the design on the origin with its chosen point, everything on a sheet together.
+    fn to_origin(&mut self) {
+        let (zero, now) = (self.zero(), self.sheets().0);
+        let mut sheets: Vec<u32> = self.project.objects.iter().map(|o| o.sheet).collect();
+        sheets.sort();
+        sheets.dedup();
+        for sheet in sheets {
+            let b = self.drawn(sheet);
+            if b.is_empty() {
+                continue;
+            }
+            let d = zero - point_of(&b, self.settings.anchor);
+            for o in self.project.objects.iter_mut().filter(|o| o.sheet == sheet) {
+                o.xf = o.xf.then(Affine::translate(d.x, d.y));
+            }
+            if sheet == now {
+                if let Some(a) = &mut self.project.art {
+                    (a.x, a.y) = (a.x + d.x, a.y + d.y);
+                }
+                for g in &mut self.project.guides {
+                    g.at += if g.upright { d.x } else { d.y };
+                }
+                let m = &self.settings.machine;
+                if !BBox::new(p(0.0, 0.0), p(m.bed_w, m.bed_h)).grow(0.05, 0.05).contains(&b.translated(d)) {
+                    self.toast(WARN, "From there the design sticks out of the laser's work area. Move the head, or choose another point of the design next to Start.");
+                }
+            }
+        }
+    }
+
+    /// X 0, Y 0 is where the head is now, and the design goes there: it burns where it is shown.
+    /// The machine keeps its own zero in the corner, or it would no longer know the bed.
+    pub fn origin_at_head(&mut self) {
+        let (ready, lost) = {
+            let s = self.laser.view();
+            (s.state == State::Idle && !s.busy(), s.lost)
+        };
+        if !ready {
+            return self.toast(WARN, "The laser is not ready. Wait until the head stands still.");
+        }
+        let (mut q, m) = (self.head(), &self.settings.machine);
+        if lost {
+            // Nobody knows where on the bed this is. Take a place where the design fits and tell the machine.
+            let b = self.drawn(self.sheets().0);
+            let (w, h) = if b.is_empty() { (0.0, 0.0) } else { (b.w(), b.h()) };
+            let fit = |v: f64, size: f64, a: u8, bed: f64| {
+                let before = size * a as f64 / 2.0;
+                v.min(bed - size + before).max(before).clamp(0.0, bed)
+            };
+            q = p(fit(q.x, w, self.settings.anchor.0, m.bed_w), fit(q.y, h, self.settings.anchor.1, m.bed_h));
+            self.laser.send(Cmd::Line(zero_at(m.to_machine(q))));
+        }
         // Belts stop within a fraction of a millimetre, also at the edge.
         if !BBox::new(p(-0.5, -0.5), p(m.bed_w + 0.5, m.bed_h + 0.5)).contains_pt(q) {
             self.toast(WARN, "The head is outside the laser's work area, so its position cannot be right. Home it or correct the zero point first.");
@@ -694,8 +770,14 @@ impl App {
         }
         self.settings.zero = (q.x, q.y);
         self.settings.origin = None;
+        self.settings.at_head = true;
         self.target = self.zero();
-        self.toast(GOOD, "X 0, Y 0 is here now");
+        if lost {
+            self.toast(WARN, "The origin is here now. The laser had lost its position, so the edges of the bed on the screen may not be right: check with Show outline.");
+        } else {
+            self.toast(GOOD, if self.project.objects.is_empty() { "The origin is here now. What you add goes here." } else { "The origin is here now, and the design burns where it is shown" });
+        }
+        self.to_origin();
     }
     /// Which of the 3 x 3 points of the bed is X 0, Y 0, if it is one of them.
     fn origin(&self) -> Option<(u8, u8)> {
@@ -707,6 +789,7 @@ impl App {
             let now = self.origin();
             if let Some(a) = anchor_picker(ui, now, "Origin of the bed", "Click the corner, edge or centre of the bed that is X 0, Y 0. The rulers and all coordinates count from there. Nothing moves.") {
                 self.settings.origin = Some(a);
+                self.settings.at_head = false;
             }
             ui.vertical(|ui| {
                 ui.label(now.map_or("Where you set it", bed_point));
@@ -714,16 +797,6 @@ impl App {
                 small(ui, &format!("{:.1} mm from the left, {:.1} mm from the front", z.x, z.y));
             });
         });
-    }
-
-    /// Offset from drawn position to burn position.
-    pub fn shift(&self) -> P {
-        match (self.settings.placement, self.job.burn) {
-            (Placement::Head, Some(b)) => {
-                self.head() - point_of(&b, self.settings.anchor)
-            }
-            _ => p(0.0, 0.0),
-        }
     }
 
     pub fn go_to(&mut self, q: P) {
@@ -862,10 +935,8 @@ impl App {
         } else if s.state == State::Jog {
             v.push((true, "The head is still moving.".into()));
         }
-        // Test patterns have their fixed place on the bed, too.
-        let on_spot = on_bed || matches!(self.burn, Burn::Test { .. });
-        if on_spot && s.lost && s.connected() {
-            v.push((false, "The laser may have lost its position, so the job could end up in the wrong place. Home it, or put the head in the front left corner and set that as zero.".into()));
+        if s.lost && s.connected() {
+            v.push((false, "The laser may have lost its position, so the job could end up in the wrong place. Home it, or move the head to where the design should start and press Origin at the laser.".into()));
         }
         if self.planning && matches!(self.burn, Burn::Design) {
             v.push((true, "Still preparing the job…".into()));
@@ -896,7 +967,7 @@ impl App {
         if self.pieces_overlap() && matches!(self.burn, Burn::Design) {
             v.push((false, "Some pieces overlap and would be cut through. Move them apart first.".into()));
         }
-        if on_spot && job.burn.is_some_and(|b| self.zero_fix(&s, b.translated(shift)).is_some()) {
+        if job.burn.is_some_and(|b| self.zero_fix(&s, b.translated(shift)).is_some()) {
             v.push((false, "The laser's zero point is not at the corner of the bed, probably set by another program. The job would end up in the wrong place.".into()));
         }
         if crate::materials::MATERIALS.iter().any(|q| q.danger && q.name == self.project.material) {
@@ -1140,12 +1211,11 @@ impl App {
             self.redo.clear();
             self.planned_for = None;
         }
-        let on_bed = self.settings.placement == Placement::Bed;
-        let stale = self.planned_for.as_ref().is_none_or(|(m, b)| *m != self.settings.machine || *b != on_bed);
+        let stale = self.planned_for.as_ref() != Some(&self.settings.machine);
         if idle && stale {
             self.overlap.set(None);
-            self.plan_id = self.planner.plan(&self.committed, &self.settings.machine, on_bed);
-            self.planned_for = Some((self.settings.machine.clone(), on_bed));
+            self.plan_id = self.planner.plan(&self.committed, &self.settings.machine, true);
+            self.planned_for = Some(self.settings.machine.clone());
             self.planning = true;
         }
         if idle && self.settings != self.saved_settings {
@@ -1398,7 +1468,7 @@ impl App {
                 Some((j, at)) => (j, at),
                 None => (Arc::new(Job::default()), p(0.0, 0.0)),
             },
-            _ => (self.job.clone(), self.shift()),
+            _ => (self.job.clone(), p(0.0, 0.0)),
         };
         let wide = ui.available_width() > 940.0;
         ui.horizontal(|ui| {
@@ -1423,22 +1493,23 @@ impl App {
                 }
             });
             if self.tab != Tab::Tests {
-                if wide {
-                    ui.label("Burn position:");
-                }
-                ui.scope(|ui| {
-                    ui.set_max_width(if wide { 250.0 } else { 200.0 });
-                    segmented(ui, &mut self.settings.placement, &[
-                        (Placement::Bed, "As drawn", "Burn at the exact spot shown on the bed"),
-                        (Placement::Head, "At the laser", "Burn wherever the laser head is now: handy for machines without end switches"),
-                    ]);
-                });
-                if self.settings.placement == Placement::Head {
-                    let now = Some(self.settings.anchor);
-                    if let Some(a) = anchor_picker(ui, now, "Job corner at the laser", "Which point of the job sits exactly under the laser head") {
-                        self.settings.anchor = a;
+                let s = self.laser.view().clone();
+                let free = s.connected() && s.state == State::Idle && !s.busy();
+                if let Some(a) = ui.add_enabled_ui(!s.busy(), |ui| anchor_picker(ui, Some(self.settings.anchor), "Point of the design at the origin", "Which corner, edge or middle of the design sits on the origin")).inner {
+                    self.settings.anchor = a;
+                    if self.settings.at_head {
+                        self.to_origin();
                     }
                 }
+                ui.vertical(|ui| {
+                    ui.set_width(150.0);
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    let tip = "Makes the place where the head is now the origin (X 0, Y 0) and puts the design there. The laser does not move.";
+                    if ui.add_enabled(free, egui::Button::new("Origin at the laser")).on_hover_text(tip).on_disabled_hover_text("Connect the laser and wait until it stands still").clicked() {
+                        self.origin_at_head();
+                    }
+                    ui.label(RichText::new("Burns where it is drawn").small().weak()).on_hover_text("What you see on the bed is where the laser burns. Drag the design to burn it elsewhere.");
+                });
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let ready = !job.is_empty();
@@ -1454,8 +1525,7 @@ impl App {
                 let b = Btn { fill: None, tip: "The laser draws a box around the job with a dim dot, so you can place your material", ..big_btn(Icon::Frame, "Show outline", ACCENT).size(140.0, 40.0) };
                 if ui.add_enabled(ok, b).clicked() {
                     let exact = ui.input(|i| i.modifiers.shift);
-                    let on_spot = self.tab == Tab::Tests || self.settings.placement == Placement::Bed;
-                    if !job.burn.is_some_and(|b| on_spot && self.zero_blocks(b.translated(shift))) {
+                    if !job.burn.is_some_and(|b| self.zero_blocks(b.translated(shift))) {
                         self.frame_job(&job, shift, exact);
                     }
                 }
@@ -1761,7 +1831,7 @@ impl App {
 
     fn start_dialog(&mut self, ui: &mut Ui) {
         let (job, shift, label, on_bed) = match self.burn.clone() {
-            Burn::Design => (self.job.clone(), self.shift(), "Design".to_string(), self.settings.placement == Placement::Bed),
+            Burn::Design => (self.job.clone(), p(0.0, 0.0), "Design".to_string(), true),
             Burn::Test { label, .. } => match self.tests.current(&self.settings.machine) {
                 Some((j, at)) => (j, at, label, false),
                 None => {
@@ -1784,9 +1854,8 @@ impl App {
             self.laser.send(Cmd::Line("$32=1\n$$".into()));
         }
         self.wake_buttons(ui);
-        let on_spot = on_bed || matches!(self.burn, Burn::Test { .. });
-        let fix = job.burn.filter(|_| on_spot).and_then(|b| self.zero_fix(&self.laser.view(), b.translated(shift)));
-        self.locate_buttons(ui, on_spot);
+        let fix = job.burn.and_then(|b| self.zero_fix(&self.laser.view(), b.translated(shift)));
+        self.locate_buttons(ui);
         if let Some(g) = fix {
             if ui.button("Put zero back at the bed corner (recommended)").clicked() {
                 self.laser.send(Cmd::Line(g));
@@ -1817,9 +1886,9 @@ impl App {
     }
 
     /// When the position got lost: ways to find it again.
-    fn locate_buttons(&mut self, ui: &mut Ui, wanted: bool) {
+    fn locate_buttons(&mut self, ui: &mut Ui) {
         let s = self.laser.view().clone();
-        if !wanted || !s.lost || s.state != State::Idle {
+        if !s.lost || s.state != State::Idle {
             return;
         }
         ui.horizontal_wrapped(|ui| {
@@ -1834,7 +1903,7 @@ impl App {
 
     fn set_zero_here(&mut self) {
         let q = self.settings.machine.to_machine(p(0.0, 0.0));
-        self.laser.send(Cmd::Line(format!("G10L20P1X{:.3}Y{:.3}", q.x, q.y)));
+        self.laser.send(Cmd::Line(zero_at(q)));
     }
 
     /// Get a locked or paused laser going again.
@@ -2007,6 +2076,10 @@ fn pill(ui: &mut Ui, color: Color32, text: &str) -> egui::Response {
 }
 
 /// One of the 3 x 3 points of a box: (0, 0) is front left, (1, 1) the centre.
+/// Tells the machine that the head is at these coordinates.
+fn zero_at(q: P) -> String {
+    format!("G10L20P1X{:.3}Y{:.3}", q.x, q.y)
+}
 fn point_of(b: &BBox, a: (u8, u8)) -> P {
     p(b.min.x + b.w() * a.0 as f64 / 2.0, b.min.y + b.h() * a.1 as f64 / 2.0)
 }

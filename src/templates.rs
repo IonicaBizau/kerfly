@@ -45,7 +45,7 @@ pub struct Template {
     pub cat: Cat,
     /// Suggested when no material is chosen yet.
     pub material: &'static str,
-    /// Label and first value.
+    /// Label and first value. Empty: it can be left out.
     pub text: Option<(&'static str, &'static str)>,
     /// A smaller second line
     pub second: Option<(&'static str, &'static str)>,
@@ -116,7 +116,7 @@ const DESIGNS: [Template; 19] = [
         about: "A small piece that engraves, draws and cuts in a few minutes. The best first burn on a new material.",
         cat: Cat::Both,
         material: "Plywood 3 mm",
-        text: None,
+        text: Some(("Name", "")),
         second: None,
         fields: &[],
         draw: How::Code(first_burn),
@@ -143,10 +143,10 @@ const DESIGNS: [Template; 19] = [
     },
     Template {
         name: "Four coasters",
-        about: "A set with four patterns: mandala, waves, honeycomb and wreath. Cork and plywood work well.",
+        about: "A set with four patterns: mandala, waves, honeycomb and wreath. Cork and plywood work well. Names with commas between them each get a coaster.",
         cat: Cat::Both,
         material: "Plywood 3 mm",
-        text: None,
+        text: Some(("Name", "")),
         second: None,
         fields: &[mm("Diameter", 95.0, 60.0, 120.0)],
         draw: How::Code(coasters),
@@ -186,14 +186,14 @@ const DESIGNS: [Template; 19] = [
         about: "A board with five crosses and five rings.",
         cat: Cat::Both,
         material: "Plywood 3 mm",
-        text: None,
+        text: Some(("Name", "")),
         second: None,
         fields: &[mm("Board size", 110.0, 80.0, 200.0)],
         draw: How::Code(tic_tac_toe),
     },
     Template {
         name: "Gift tags",
-        about: "Six tags with your words. Made for card, thin wood or leather.",
+        about: "Six tags with your words. Names with commas between them each get a tag. Made for card, thin wood or leather.",
         cat: Cat::Both,
         material: "Paper / card",
         text: Some(("Text", "For you")),
@@ -206,19 +206,19 @@ const DESIGNS: [Template; 19] = [
         about: "A leafy branch with a hole for a ribbon. Made for card, leather or thin wood.",
         cat: Cat::Both,
         material: "Paper / card",
-        text: None,
+        text: Some(("Name", "")),
         second: None,
         fields: &[mm("Length", 150.0, 100.0, 200.0)],
         draw: How::Code(bookmark),
     },
     Template {
-        name: "Ruler, 15 cm",
+        name: "Ruler",
         about: "Also shows whether your laser moves the right distance: compare it with a real ruler.",
         cat: Cat::Both,
         material: "Plywood 3 mm",
-        text: None,
+        text: Some(("Name", "")),
         second: None,
-        fields: &[],
+        fields: &[count("Length in cm", 15.0, 5.0, 30.0)],
         draw: How::Code(ruler),
     },
     Template {
@@ -226,7 +226,7 @@ const DESIGNS: [Template; 19] = [
         about: "A star, a tree, a bauble and a snowflake to hang up.",
         cat: Cat::Both,
         material: "Plywood 3 mm",
-        text: None,
+        text: Some(("Name on the bauble", "")),
         second: None,
         fields: &[mm("Size", 75.0, 50.0, 120.0)],
         draw: How::Code(ornaments),
@@ -236,7 +236,7 @@ const DESIGNS: [Template; 19] = [
         about: "Every line is cut once. Put a photo on top of it first, and it is engraved before the pieces are cut.",
         cat: Cat::Cut,
         material: "Plywood 3 mm",
-        text: None,
+        text: Some(("Name", "")),
         second: None,
         fields: &[mm("Width", 150.0, 60.0, 380.0), mm("Height", 100.0, 60.0, 380.0), count("Pieces across", 5.0, 2.0, 15.0), count("Pieces down", 4.0, 2.0, 15.0)],
         draw: How::Code(jigsaw),
@@ -256,30 +256,39 @@ const DESIGNS: [Template; 19] = [
         about: "For a box lid, a notebook or a cutting board.",
         cat: Cat::Engrave,
         material: "Plywood 3 mm",
-        text: None,
+        text: Some(("Name below", "")),
         second: None,
         fields: &[mm("Diameter", 100.0, 40.0, 300.0)],
-        draw: How::Code(|d, o| d.engrave("Mandala", mandala(p(0.0, 0.0), o.n[0] / 2.0))),
+        draw: How::Code(|d, o| {
+            d.engrave("Mandala", mandala(p(0.0, 0.0), o.n[0] / 2.0));
+            name_below(d, o);
+        }),
     },
     Template {
         name: "Mountains",
         about: "Peaks, a forest and the sun in a round frame.",
         cat: Cat::Engrave,
         material: "Plywood 3 mm",
-        text: None,
+        text: Some(("Name below", "")),
         second: None,
         fields: &[mm("Diameter", 110.0, 60.0, 300.0)],
-        draw: How::Code(|d, o| d.engrave("Mountains", mountains(o.n[0] / 2.0))),
+        draw: How::Code(|d, o| {
+            d.engrave("Mountains", mountains(o.n[0] / 2.0));
+            name_below(d, o);
+        }),
     },
     Template {
         name: "Compass rose",
         about: "A classic for travel boxes and maps.",
         cat: Cat::Engrave,
         material: "Plywood 3 mm",
-        text: None,
+        text: Some(("Name below", "")),
         second: None,
         fields: &[mm("Diameter", 100.0, 50.0, 300.0)],
-        draw: How::Code(|d, o| d.engrave("Compass rose", compass(o.n[0] / 2.0))),
+        draw: How::Code(|d, o| {
+            d.engrave("Compass rose", compass(o.n[0] / 2.0));
+            name_below(d, o);
+        }),
     },
     Template {
         name: "Initial in a wreath",
@@ -719,13 +728,26 @@ fn motto(d: &mut Draw, o: &Opts) {
     d.engrave("Line", vec![dark(line(-0.3, -0.04)), dark(line(0.04, 0.3)), dark(vec![heart(p(0.0, -w * 0.15), w * 0.035)])]);
 }
 
+/// One name for all, or the next of several with commas between them.
+fn name_of(t: &str, i: usize) -> &str {
+    let v: Vec<&str> = t.split(',').map(str::trim).filter(|q| !q.is_empty()).collect();
+    if v.is_empty() { "" } else { v[i % v.len()] }
+}
+
+/// A name under a round picture.
+fn name_below(d: &mut Draw, o: &Opts) {
+    let r = o.n[0] / 2.0;
+    d.text(&o.text, around(0.0, -r * 1.22, r * 1.8, r * 0.28), true);
+}
+
 // ---------------------------------------------------------------- things to cut
 
-fn first_burn(d: &mut Draw, _: &Opts) {
+fn first_burn(d: &mut Draw, o: &Opts) {
     d.piece("Test piece", vec![rounded(0.0, 0.0, 60.0, 40.0, 5.0), disc(p(7.0, 33.0), 2.0)]);
     d.lines("border", vec![rounded(2.5, 2.5, 55.0, 35.0, 3.0)]);
     d.engrave("heart", vec![dark(vec![heart(p(22.0, 20.0), 18.0)])]);
     d.engrave("star", vec![dark(vec![star(p(44.0, 20.0), 5, 9.5, 3.9)])]);
+    d.text(&o.text, BBox::new(p(8.0, 4.5), p(52.0, 9.5)), true);
 }
 
 fn keyring(d: &mut Draw, o: &Opts) {
@@ -759,16 +781,26 @@ fn coasters(d: &mut Draw, o: &Opts) {
         v.push(blank(vec![disc(c, r * 0.07)]));
         v
     };
-    for (n, v) in [("Coaster 1", mandala(c, r * 0.9)), ("Coaster 2", waves(c, r * 0.88)), ("Coaster 3", honeycomb(c, r * 0.95)), ("Coaster 4", middle(wreath(c, r * 0.92)))] {
-        d.piece(n, vec![disc(c, r)]);
+    for (i, mut v) in [mandala(c, r * 0.9), waves(c, r * 0.88), honeycomb(c, r * 0.95), middle(wreath(c, r * 0.92))].into_iter().enumerate() {
+        d.piece(format!("Coaster {}", i + 1), vec![disc(c, r)]);
+        let name = name_of(&o.text, i);
+        if !name.is_empty() {
+            // A label across the pattern
+            let label = |k: f64| rounded(c.x - r * (0.76 + k), c.y - r * (0.2 + k), r * 2.0 * (0.76 + k), r * 2.0 * (0.2 + k), r * 0.2);
+            v.extend([blank(vec![label(0.06)]), dark(vec![label(0.025)]), blank(vec![label(0.0)])]);
+        }
         d.engrave("pattern", v);
+        d.text(name, around(c.x, c.y, r * 1.3, r * 0.24), true);
     }
 }
 
 fn tic_tac_toe(d: &mut Draw, o: &Opts) {
     let w = o.n[0];
     let cell = (w - 10.0) / 3.0;
-    d.piece("Board", vec![rounded(0.0, 0.0, w, w, 6.0)]);
+    // A name gets a strip of its own in front of the squares.
+    let strip = if o.text.trim().is_empty() { 0.0 } else { w * 0.14 };
+    d.piece("Board", vec![rounded(0.0, -strip, w, w + strip, 6.0)]);
+    d.text(&o.text, BBox::new(p(8.0, 5.0 - strip), p(w - 8.0, 3.0)), true);
     let bars: Vec<Path> = [5.0 + cell, 5.0 + cell * 2.0].into_iter().flat_map(|k| [bar(p(k, 6.0), p(k, w - 6.0), 1.2), bar(p(6.0, k), p(w - 6.0, k), 1.2)]).collect();
     d.engrave("grid", vec![dark(bars)]);
     let r = cell * 0.36;
@@ -787,7 +819,7 @@ fn gift_tags(d: &mut Draw, o: &Opts) {
     for i in 1..=6 {
         let edge = Path::new(vec![p(0.0, 0.0), p(w, 0.0), p(w, h - c), p(w - c, h), p(c, h), p(0.0, h - c)], true);
         d.piece(format!("Tag {i}"), vec![edge, disc(p(w / 2.0, h - 7.0), 2.2)]);
-        d.text(&o.text, BBox::new(p(w * 0.12, h * 0.42), p(w * 0.88, h * 0.62)), true);
+        d.text(name_of(&o.text, i - 1), BBox::new(p(w * 0.12, h * 0.42), p(w * 0.88, h * 0.62)), true);
         let line = |y: f64| dark(vec![bar(p(w * 0.15, h * y), p(w * 0.85, h * y), 0.35)]);
         match i % 3 {
             1 => d.engrave("heart", vec![dark(vec![heart(p(w / 2.0, h * 0.23), w * 0.3)])]),
@@ -801,20 +833,34 @@ fn bookmark(d: &mut Draw, o: &Opts) {
     let (w, h) = (40.0, o.n[0]);
     d.piece("Bookmark", vec![rounded(0.0, 0.0, w, h, 5.0), disc(p(w / 2.0, h - 9.0), 2.5)]);
     d.lines("border", vec![rounded(2.5, 2.5, w - 5.0, h - 5.0, 3.0)]);
-    d.engrave("branch", branch(p(w / 2.0, 9.0), p(w / 2.0, h - 28.0), 3.5, 17.0, ((h - 40.0) / 7.0) as usize));
+    d.text(&o.text, BBox::new(p(6.0, 7.0), p(w - 6.0, 16.0)), true);
+    let low = if o.text.trim().is_empty() { 9.0 } else { 20.0 };
+    d.engrave("branch", branch(p(w / 2.0, low), p(w / 2.0, h - 28.0), 3.5, 17.0, ((h - 31.0 - low) / 7.0) as usize));
 }
 
-fn ruler(d: &mut Draw, _: &Opts) {
-    d.piece("Ruler", vec![rounded(0.0, 0.0, 170.0, 30.0, 3.0), disc(p(162.0, 23.0), 2.0)]);
+/// The marks are on the far edge: with the numbers upright it counts from left to right along the line to draw.
+fn ruler(d: &mut Draw, o: &Opts) {
+    let cm = o.n[0].round() as usize;
+    let (w, h) = (cm as f64 * 10.0 + 20.0, 34.0);
+    d.piece("Ruler", vec![rounded(0.0, 0.0, w, h, 4.0), disc(p(w - 9.0, 8.0), 2.5)]);
     let tick = |i: usize| {
         let x = 10.0 + i as f64;
-        let l = if i % 10 == 0 { 10.0 } else if i % 5 == 0 { 7.5 } else { 5.0 };
+        let l = if i % 10 == 0 { 9.0 } else if i % 5 == 0 { 6.5 } else { 4.0 };
         // Clear of the edge, so the lines are not cut off.
-        Path::new(vec![p(x, 0.6), p(x, l)], false)
+        Path::new(vec![p(x, h - 0.6), p(x, h - l)], false)
     };
-    d.lines("marks", (0..=150).map(tick).collect());
-    d.engrave("numbers", (0..=15).flat_map(|i| letters(&i.to_string(), p(10.0 + i as f64 * 10.0, 14.5), 4.0)).collect());
-    d.engrave("cm", letters("cm", p(18.0, 23.0), 3.2));
+    d.lines("marks", (0..=cm * 10).map(tick).collect());
+    d.engrave("numbers", (0..=cm).flat_map(|i| letters(&i.to_string(), p(10.0 + i as f64 * 10.0, h - 13.0), 4.6)).collect());
+    d.engrave("cm", letters("cm", p(11.5, 8.0), 3.4));
+    // A leafy branch fills the front, or what the name leaves free on both sides of it.
+    let (l, r) = (20.0, w - 18.0);
+    d.text(&o.text, BBox::new(p(l, 3.8), p(r, 12.2)), true);
+    let name = d.pieces.last().and_then(|q| q.1.last()).filter(|q| matches!(q.1.shape, Shape::Text(..))).map(|q| q.1.bbox());
+    let free = name.map_or(vec![(l, r)], |b| vec![(b.min.x - 4.0, l), (b.max.x + 4.0, r)]);
+    let leaves = free.into_iter().filter(|q| (q.1 - q.0).abs() > 12.0).flat_map(|(a, b)| branch(p(a, 8.0), p(b, 8.0), 1.6, 6.0, ((b - a).abs() / 5.5) as usize)).collect::<Vec<_>>();
+    if !leaves.is_empty() {
+        d.engrave("branch", leaves);
+    }
 }
 
 fn ornaments(d: &mut Draw, o: &Opts) {
@@ -845,10 +891,13 @@ fn ornaments(d: &mut Draw, o: &Opts) {
     d.piece("Bauble", hang(vec![disc(c, b)], c.y + b + 2.0));
     let band = |at: f64| dark(within(&[Path::rect(-b, c.y + at * b, 2.0 * b, b * 0.06)], &[disc(c, b * 0.9)]));
     let mut v = vec![band(0.30), band(-0.36)];
-    v.extend((-3..=3).map(|i| dark(vec![star(p(i as f64 * b * 0.24, c.y), 6, b * 0.11, b * 0.045)])));
+    if o.text.trim().is_empty() {
+        v.extend((-3..=3).map(|i| dark(vec![star(p(i as f64 * b * 0.24, c.y), 6, b * 0.11, b * 0.045)])));
+    }
     v.push(dark(vec![star(p(0.0, c.y + b * 0.62), 5, b * 0.15, b * 0.06)]));
     v.push(dark(vec![heart(p(0.0, c.y - b * 0.64), b * 0.26)]));
     d.engrave("pattern", v);
+    d.text(&o.text, around(0.0, c.y, b * 1.6, b * 0.36), true);
 
     let mut arms = vec![disc(z, r * 0.22)];
     for i in 0..6 {
@@ -900,6 +949,8 @@ fn jigsaw(d: &mut Draw, o: &Opts) {
         paths.push(side(ny, ch, &|u, v| p(i as f64 * cw + v, u)));
     }
     d.piece("Puzzle", paths);
+    // Engraved before the pieces are cut
+    d.text(&o.text, around(w / 2.0, h / 2.0, w * 0.84, h * 0.4), true);
 }
 
 fn earrings(d: &mut Draw, o: &Opts) {
@@ -1214,7 +1265,9 @@ mod tests {
                 let v = t.build(o, BED);
                 assert!(!v.is_empty(), "{}", t.name);
                 let has = |f: fn(OpKind) -> bool| v.iter().any(|q| f(q.0));
-                assert!(k == 2 || (has(|k| k.is_raster()), has(|k| k == OpKind::Cut)) == (t.cat != Cat::Cut, matches!(t.cat, Cat::Both | Cat::Cut)), "{}", t.name);
+                // A name on something to cut is engraved.
+                let named = k == 1 && t.text.is_some();
+                assert!(k == 2 || (has(|k| k.is_raster()), has(|k| k == OpKind::Cut)) == (t.cat != Cat::Cut || named, matches!(t.cat, Cat::Both | Cat::Cut)), "{}", t.name);
                 let pieces: Vec<&(OpKind, Object)> = v.iter().filter(|q| q.0 == OpKind::Cut).collect();
                 for (kind, o) in &v {
                     assert!(o.xf.is_finite() && o.shape.subs().unwrap().iter().flat_map(|s| &s.paths).flat_map(|q| &q.pts).all(|q| q.x.is_finite() && q.y.is_finite()));
@@ -1223,7 +1276,8 @@ mod tests {
                         // Everything drawn on a piece stays on it, clear of its edge and holes.
                         let on = on.unwrap_or_else(|| panic!("{}: {} is on no piece", t.name, o.name));
                         let lines = |o: &Object| -> Vec<Path> { o.shape.subs().unwrap().iter().filter(|s| !s.erase).flat_map(|s| &s.paths).map(|q| q.transformed(&o.xf)).collect() };
-                        let cut = lines(&on.1);
+                        // The lines between puzzle pieces may run through a name.
+                        let cut: Vec<Path> = lines(&on.1).into_iter().filter(|q| q.closed).collect();
                         for q in lines(o).iter().flat_map(|q| &q.pts) {
                             assert!(inside(&cut, *q), "{} ({k}): {} leaves its piece at {q:?}", t.name, o.name);
                         }
@@ -1246,6 +1300,33 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A name is there when it is given, at a readable size, and nothing else of the piece runs into it.
+    #[test]
+    fn names_can_be_added() {
+        for t in DESIGNS.iter().filter(|t| t.text.is_some()) {
+            for name in ["Anna", "Maximilian Weber"] {
+                let mut o = t.opts();
+                o.text = name.into();
+                let v = t.build(&o, BED);
+                let texts: Vec<&Object> = v.iter().map(|q| &q.1).filter(|o| matches!(o.shape, Shape::Text(..))).collect();
+                assert!(!texts.is_empty(), "{}", t.name);
+                for q in &texts {
+                    assert!(q.bbox().h() > 1.8, "{}: {name} is only {:.1} mm high", t.name, q.bbox().h());
+                }
+                let all = v.iter().fold(BBox::EMPTY, |b, o| b.union(&o.1.bbox()));
+                assert!(all.w() <= 380.0 && all.h() <= 380.0, "{}", t.name);
+            }
+            if t.text.unwrap().1.is_empty() {
+                assert!(!t.build(&t.opts(), BED).iter().any(|q| matches!(q.1.shape, Shape::Text(..))), "{}", t.name);
+            }
+        }
+        let tags = DESIGNS.iter().find(|t| t.name == "Gift tags").unwrap();
+        let mut o = tags.opts();
+        o.text = "Anna, Ben,Carla".into();
+        let got: Vec<String> = tags.build(&o, BED).iter().filter_map(|q| if let Shape::Text(s, _) = &q.1.shape { Some(s.text.clone()) } else { None }).collect();
+        assert_eq!(got, ["Anna", "Ben", "Carla", "Anna", "Ben", "Carla"]);
     }
 
     /// Nothing on a board touches anything else, and the clipart keeps its lines apart at every size.

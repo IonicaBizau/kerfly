@@ -307,8 +307,9 @@ impl App {
         ui.strong(t.name);
         small(ui, t.about);
         let g = &mut self.gallery;
-        if let Some((label, _)) = t.text {
-            row(ui, label, "", |ui| ui.add(egui::TextEdit::singleline(&mut g.opts.text).char_limit(60).desired_width(150.0)));
+        if let Some((label, first)) = t.text {
+            let (tip, hint) = if first.is_empty() { ("Leave it empty to do without", "Optional") } else { ("", "") };
+            row(ui, label, tip, |ui| ui.add(egui::TextEdit::singleline(&mut g.opts.text).hint_text(hint).char_limit(60).desired_width(150.0)));
         }
         if let Some((label, _)) = t.second {
             row(ui, label, "Leave it empty to do without", |ui| ui.add(egui::TextEdit::singleline(&mut g.opts.second).char_limit(60).desired_width(150.0)));
@@ -397,7 +398,7 @@ impl App {
         if w > bw || h > bh {
             return None;
         }
-        let mid = p(bw / 2.0, bh / 2.0);
+        let mid = self.new_spot();
         let spots = steps(bw - w).flat_map(|x| steps(bh - h).map(move |y| p(x, y)));
         spots
             .filter(|q| {

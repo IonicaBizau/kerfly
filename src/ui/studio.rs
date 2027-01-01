@@ -250,6 +250,7 @@ impl App {
         let (bw, bh) = (self.settings.machine.bed_w, self.settings.machine.bed_h);
         let mut a = self.studio.art;
         (a.w, a.h) = (a.w.min(bw), a.h.min(bh));
+        let fresh = self.project.art.is_none() && self.project.objects.is_empty();
         let c = match self.project.art {
             Some(old) => {
                 let ids = self.project.on_art();
@@ -274,6 +275,9 @@ impl App {
             self.project.add(o);
         }
         self.selection.clear();
+        if fresh && self.settings.at_head {
+            self.to_origin();
+        }
         self.show_art();
     }
 

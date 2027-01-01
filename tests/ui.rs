@@ -1178,7 +1178,7 @@ fn coordinates_can_count_from_the_head() {
     at(&mut h, p(100.0, 50.0));
     let (job, wco) = (h.state().job.burn, h.state().laser.view().wco);
 
-    h.get_by_label("Set X and Y zero here").click();
+    h.get_by_label("Set the origin at the laser head").click();
     h.run_steps(5);
     assert!(h.state().zero().dist(p(100.0, 50.0)) < 0.01);
     h.get_by_label("Head at 0.0, 0.0");
@@ -1200,9 +1200,12 @@ fn coordinates_can_count_from_the_head() {
         h.get_by_label("Go there").click();
         at(&mut h, p(want, 50.0));
     }
-    // The machine keeps its zero in the corner, and the job stays where it was drawn.
+    // The machine keeps its zero in the corner. The design went to the origin, and not along with the head.
     settle(&mut h, "planned", |a| !a.planning);
-    assert!(h.state().laser.view().wco == wco && h.state().job.burn == job);
+    let moved = h.state().job.burn.unwrap();
+    assert!(h.state().laser.view().wco == wco && moved.min.dist(p(100.0, 50.0)) < 0.3, "{moved:?}");
+    assert!((moved.w() - job.unwrap().w()).abs() < 0.01);
+    let job = h.state().job.burn;
 
     pick(&mut h, "Origin of the bed", (0, 0));
     assert_eq!(h.state().zero(), p(0.0, 0.0));
@@ -1213,6 +1216,105 @@ fn coordinates_can_count_from_the_head() {
     shot(&mut h, "o-origin-centre");
     settle(&mut h, "planned", |a| !a.planning);
     assert!(h.state().laser.view().wco == wco && h.state().job.burn == job, "only the numbers change");
+}
+
+#[test]
+fn the_design_burns_where_it_is_shown_from_an_origin_at_the_laser() {
+    let mut h = harness("at-laser");
+    h.state_mut().connect(Target::Practice(100.0));
+    settle(&mut h, "connected", |a| a.laser.view().settings_rev > 0 && a.laser.view().state == State::Idle);
+    h.state_mut().dialog = Dialog::None;
+    let go = |h: &mut Harness<'static, App>, q: P| {
+        h.state_mut().move_to(q);
+        settle(h, "there", move |a| a.laser.view().state == State::Idle && a.head().dist(q) < 0.01);
+    };
+    go(&mut h, p(120.0, 70.0));
+    // Set on an empty bed: what is added first goes there.
+    h.get_by_label("Origin at the laser").click();
+    h.run_steps(3);
+    h.state_mut().add_shape(Path::rect(0.0, 0.0, 40.0, 20.0), "Box");
+    settle(&mut h, "planned", |a| !a.planning && !a.job.is_empty());
+    let b = |h: &Harness<'static, App>| h.state().project.objects[0].bbox();
+    assert!(b(&h).min.dist(p(120.0, 70.0)) < 0.01, "{:?}", b(&h));
+    shot(&mut h, "o-at-laser");
+    // Another point of the design: its centre, its far corner
+    for (dot, min) in [((1, 1), p(100.0, 60.0)), ((2, 2), p(80.0, 50.0)), ((0, 0), p(120.0, 70.0))] {
+        pick(&mut h, "Point of the design at the origin", dot);
+        assert!(b(&h).min.dist(min) < 0.01, "{dot:?} {:?}", b(&h));
+    }
+    // The head moves away: the design stays, and so does the burn.
+    go(&mut h, p(30.0, 30.0));
+    settle(&mut h, "planned", |a| !a.planning);
+    assert!(b(&h).min.dist(p(120.0, 70.0)) < 0.01);
+    h.get_by_label("Start").click();
+    h.run_steps(3);
+    h.get_by_label("Start burning").click();
+    settle(&mut h, "burning", |a| a.laser.view().busy());
+    assert!(h.state().laser.view().progress.as_ref().unwrap().shift == p(0.0, 0.0));
+    let mut seen = kerfly::geom::BBox::EMPTY;
+    let t = Instant::now();
+    while h.state().laser.view().busy() && t.elapsed() < Duration::from_secs(60) {
+        h.step();
+        let q = h.state().head();
+        if q.x > 119.0 {
+            seen = seen.union(&kerfly::geom::BBox::new(q, q));
+        }
+    }
+    assert!(!seen.is_empty() && b(&h).grow(1.0, 1.0).contains(&seen), "{seen:?}");
+
+    // Set again elsewhere, the design follows; one step brings it back.
+    h.state_mut().dialog = Dialog::None;
+    h.state_mut().tab = Tab::Design;
+    h.run_steps(5);
+    go(&mut h, p(200.0, 100.0));
+    h.state_mut().origin_at_head();
+    settle(&mut h, "planned", |a| !a.planning);
+    assert!(b(&h).min.dist(p(200.0, 100.0)) < 0.01);
+    h.state_mut().undo();
+    h.run_steps(3);
+    assert!(b(&h).min.dist(p(120.0, 70.0)) < 0.01);
+
+    // The machine no longer knows where it is and believes in the corner: take a place where the design fits.
+    go(&mut h, p(0.0, 0.0));
+    h.state().laser.view().lost = true;
+    h.state_mut().settings.anchor = (1, 1);
+    h.state_mut().origin_at_head();
+    settle(&mut h, "told", |a| !a.laser.view().lost && a.head().dist(p(20.0, 10.0)) < 0.01);
+    settle(&mut h, "planned", |a| !a.planning);
+    assert!(b(&h).min.dist(p(0.0, 0.0)) < 0.01 && b(&h).center().dist(h.state().head()) < 0.01);
+    shot(&mut h, "o-at-laser-lost");
+}
+
+#[test]
+fn the_ruler_counts_from_left_to_right_under_its_marks() {
+    use kerfly::templates::TEMPLATES;
+    let mut h = harness("ruler");
+    h.run_steps(2);
+    for (i, t) in TEMPLATES.iter().enumerate().take(19).filter(|t| t.1.text.is_some()) {
+        h.state_mut().open_gallery();
+        h.state_mut().pick_design(i, true);
+        h.state_mut().gallery.opts.text = "Anna, Maximilian".into();
+        h.run_steps(2);
+        settle(&mut h, t.name, |a| a.design_ready());
+        shot(&mut h, &format!("name-{i:02}"));
+    }
+    let n = TEMPLATES.iter().position(|t| t.name == "Ruler").unwrap();
+    for cm in [10.0, 15.0, 30.0] {
+        h.state_mut().open_gallery();
+        h.state_mut().pick_design(n, true);
+        h.state_mut().gallery.opts.n[0] = cm;
+        h.run_steps(2);
+        settle(&mut h, "ruler", |a| a.design_ready());
+        shot(&mut h, &format!("ruler-{cm}"));
+        let got = TEMPLATES[n].build(&h.state().gallery.opts, (400.0, 400.0));
+        let part = |s: &str| got.iter().find(|o| o.1.name.contains(s)).unwrap().1.clone();
+        let (edge, marks, numbers) = (part("outline").bbox(), part("marks"), part("numbers"));
+        assert!((marks.bbox().w() - cm * 10.0).abs() < 1e-6);
+        assert!(edge.max.y - marks.bbox().max.y < 1.0 && numbers.bbox().max.y < marks.bbox().min.y);
+        // The zero comes first and is one number, so the left end has less ink than the right end with two digits.
+        let first = numbers.shape.subs().unwrap()[0].paths[0].transformed(&numbers.xf).bbox();
+        assert!((first.center().x - marks.bbox().min.x).abs() < 0.5);
+    }
 }
 
 /// Clicks one of the 3 x 3 dots of a picker; (0, 0) is front left.
